@@ -9,7 +9,8 @@ Usage:
   pcb_nets.py <board.kicad_pcb> --netlist build/net.kicad_net  parity: exit 1 on any difference
   pcb_nets.py <board.kicad_pcb> --write-net build/pcb.kicad_net
         writes a netlist in the kicad-cli S-expression form (comps with value, footprint and every
-        footprint property, Decouples included; nets with pinfunction/pintype from the pads), so
+        footprint property, Decouples included, DNP as a "dnp" property; nets with pinfunction/pintype
+        from the pads), so
         audit_netlist.py and check_decoupling.py run on the board unchanged:
           audit_netlist.py build/pcb.kicad_net --corrupt
           check_decoupling.py build/pcb.kicad_net hardware/<board>.kicad_pcb
@@ -144,6 +145,8 @@ def write_net(b, out):
             continue
         props = "".join(f"\n   (property (name {q(k)}) (value {q(v)}))" for k, v in f.props.items()
                         if k not in ("Reference", "Value", "Footprint"))
+        if "dnp" in f.attrs:
+            props += '\n   (property (name "dnp"))'      # as kicad-cli marks a DNP symbol
         lines.append(f"  (comp (ref {q(f.ref)}) (value {q(f.value)}) (footprint {q(f.lib)}){props})")
     lines.append(" )")
     lines.append(" (nets")

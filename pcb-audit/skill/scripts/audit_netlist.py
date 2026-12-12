@@ -10,6 +10,10 @@
 #                                           [--checks scripts/netlist_checks.py] [--corrupt] [--self-test]
 #          docs/netlist-expect.json:  {"U1": {"1": "BST", "2": "VBAT", ...}, "Q1": {"4": "GATE_Q1"}, ...}
 #                                     (pin -> net name; hierarchical prefixes are stripped)
+#          load_detail(path): the richer reader shared with check_rails.py and diff_revisions.py:
+#                             {ref: {value, footprint, props {name: value}, dnp, pins {pin: {net, func, type}}}}
+#                             (net names as exported; property names as written; DNP from a "dnp"
+#                             property in either form, or a DNP field set to anything but no/false/0)
 #          scripts/netlist_checks.py: def checks(comps, pins, fps, chk, two_terminal, rval): ...
 #                                     chk(cond, "message") records ok/FAIL; comps ref->value,
 #                                     pins (ref, pin)->net, fps ref->footprint
@@ -39,6 +43,41 @@ def load(path):
         for nd in find(n, "node"):
             pins[(first(nd, "ref")[1], first(nd, "pin")[1])] = name
     return comps, pins, fps
+
+
+NO = ("no", "false", "0", "")
+
+
+def load_detail(path):
+    """Components with value, footprint, properties, DNP flag and pins (net, pinfunction, pintype)."""
+    t = parse(open(path, encoding="utf-8").read())
+    comps = {}
+    for c in find(first(t, "components") or [], "comp"):
+        ref = str(first(c, "ref")[1])
+        v, fp = first(c, "value"), first(c, "footprint")
+        props = {}
+        for pr in find(c, "property"):
+            n, val = first(pr, "name"), first(pr, "value")
+            if n and len(n) > 1:
+                props[str(n[1])] = str(val[1]) if val and len(val) > 1 else ""
+        for f in find(first(c, "fields") or [], "field"):
+            n = first(f, "name")
+            vals = [x for x in f[1:] if not isinstance(x, list)]
+            if n and len(n) > 1:
+                props.setdefault(str(n[1]), str(vals[-1]) if vals else "")
+        # kicad-cli: (property (name "dnp")) without a value; a user field "DNP" counts when set
+        dnp = any((k == "dnp" and val.lower() not in NO[:3]) or (k != "dnp" and k.lower() == "dnp" and val.lower() not in NO)
+                  for k, val in props.items())
+        comps[ref] = {"value": str(v[1]) if v and len(v) > 1 else "", "footprint": str(fp[1]) if fp and len(fp) > 1 else "",
+                      "props": props, "dnp": dnp, "pins": {}}
+    for n in find(first(t, "nets") or [], "net"):
+        name = str(first(n, "name")[1])
+        for nd in find(n, "node"):
+            ref, pin = str(first(nd, "ref")[1]), str(first(nd, "pin")[1])
+            pf, pt = first(nd, "pinfunction"), first(nd, "pintype")
+            comps.setdefault(ref, {"value": "", "footprint": "", "props": {}, "dnp": False, "pins": {}})["pins"][pin] = {
+                "net": name, "func": str(pf[1]) if pf and len(pf) > 1 else "", "type": str(pt[1]) if pt and len(pt) > 1 else ""}
+    return comps
 
 
 def rval(v):
@@ -105,6 +144,12 @@ def self_test():
     import math
     assert rval("4k7") == 4700 and rval("10k") == 10000 and rval("0.1") == 0.1 and math.isclose(rval("100n"), 1e-7)
     assert two_terminal(pins, "VCC", "MID") == ["R1"] and two_terminal(pins, "MID", "GND") == ["R2"]
+    det = load_detail(nl)
+    assert det["R1"]["value"] == "4k7" and det["U1"]["pins"]["8"]["net"] == "/pwr/VCC" and not det["R2"]["dnp"]
+    dn = os.path.join(d, "dnp.xml")
+    open(dn, "w").write(NET_FIXTURE.replace('(footprint "lib:R_0603"))\n  (comp (ref "R2")',
+                                            '(footprint "lib:R_0603") (property (name "dnp")))\n  (comp (ref "R2")'))
+    assert load_detail(dn)["R1"]["dnp"], "DNP property not read"
     expect = {"U1": {"8": "VCC", "4": "GND", "3": "MID"}}
     ck = os.path.join(d, "checks.py")
     open(ck, "w").write(

@@ -33,8 +33,11 @@ The two skills install separately, so each ships every script it runs. A
 script both need exists in both folders, byte-identical apart from a header
 line naming the source skill; the check scripts (`drc_gate.py`,
 `lint_stale_values.py`) are sourced in `pcb-audit`, infrastructure
-(`sexpr.py`, `kicad_env.sh`) in `pcb-design`. Whoever changes a shared
-script briefs the other agent to refresh its copy in the same release. The
+(`sexpr.py`, `kicad_env.sh`) and the cost gate (`bom_cost.py`) in
+`pcb-design`. Whoever changes a shared
+script briefs the other agent to refresh its copy in the same release;
+`tools/check_shared_copies.py` fails on any drift or on a same-named file
+that is not marked as a copy. The
 findings format (`A<gate>-<nn>`, severities, status words) and the
 `Decouples` field convention are shared vocabulary and change only in both
 skills at once.
@@ -66,5 +69,24 @@ skills at once.
   regex per line, kept locally so the terms themselves never land in the
   public repo).
 - `tools/check_skill.sh <skill>`: syntax check of all scripts, self-tests,
-  frontmatter/version sanity, bundle freshness, privacy check. Run before
-  every commit that touches a skill.
+  frontmatter/version sanity (description length and name format through
+  `check_skill_metadata.py`), bundle freshness, shared copies, privacy
+  check. Run before every commit that touches a skill.
+- `tools/check_skill_metadata.py [SKILL.md ...]`: description ≤ 1024
+  characters (after unwrapping), no angle brackets, name ≤ 64 of
+  `[a-z0-9-]`; table sorted by margin. A skill within 50 characters is
+  `CLOSE`: shorten before adding trigger words.
+- `tools/check_shared_copies.py`: copies equal their source apart from the
+  header line; same-named files in two skills are declared copies or listed
+  as intentionally different (`README.md`, `preflight.sh`).
+
+## CI
+
+`.github/workflows/ci.yml` runs on every push to `main` and every pull
+request: the tools' self-tests, `check_skill.sh` for each skill, the
+metadata and shared-copies checks under Python 3.10 and 3.12, and a narrow
+ruff gate (syntax, undefined names, redefinitions, mutable defaults, bare
+except; ruff pinned). A new skill is added to the workflow's check_skill
+steps. The private terms run in CI only when the repository secret
+`PRIVATE_TERMS` is set (one regex per line); otherwise CI checks e-mail
+addresses only. Dependabot keeps the action versions current.

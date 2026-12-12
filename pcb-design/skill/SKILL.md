@@ -2,7 +2,7 @@
 name: pcb-design
 description: House rules for designing printed circuit boards in KiCad 10 for JLCPCB fabrication and economic assembly — gated workflow (requirements → architecture → datasheet read → schematic → library → layout → production → retrospective), project parameters, 4-layer stackup, via/stitching rules, live LCSC sourcing (category, stock), project-local library, single-source key values, calculations and FMEA, kicad-cli ERC/DRC/export chain, 3D renders. Use this skill whenever the user mentions a PCB, circuit board, schematic, KiCad, JLCPCB, LCSC, footprint, gerber, BOM, stackup, layout, routing, or asks to "design a circuit/board for…", even if only a component, module, or MCU is named and the word "PCB" never appears. Also use it to prepare an existing KiCad project for production or to write a board retrospective. Enclosure/case CAD is out of scope; the skill only collects the board's mechanical constraints.
 metadata:
-  version: "0.7.2"
+  version: "0.9.0"
 ---
 
 # PCB design (KiCad 10 → JLCPCB)
@@ -63,6 +63,8 @@ At every ⏸ hand the milestone to the **pcb-audit** skill (per-gate
 audit, report in `docs/audits/`); continue on PASS or once every finding
 is answered by ID — `closed` / `decided` / `gated` (measurement, probe
 point, accept limit) / `firmware` / `declined with numbers`, with fix location.
+A script finding answered `decided` is waived with its fingerprint and
+reason in `hardware/waivers.txt`.
 
 1. **Requirements** — parameter block, purpose, interfaces, rails,
    must/should/could; the fixed gate-1 question catalog in one round;
@@ -79,12 +81,19 @@ point, accept limit) / `firmware` / `declined with numbers`, with fix location.
    `docs/parts/<mpn>.md` per active IC from a **deep read** of the
    fitted vendor's datasheet (constraint types in the checklists). Fill
    `docs/calculations.md` with power budget, start `docs/key-values.md`
-   and the firmware-notes section of design-notes.
+   and the firmware-notes section of design-notes; `docs/rails-expect.json`
+   with every regulator's Vref (page) and output window, from
+   `docs/parts/` and the requirements, never from the schematic.
 4. **Schematic** — hierarchical sheets per block; ERC zero errors;
    pre-layout checklist; `Decouples` on every decoupling cap;
    `docs/netlist-expect.json` written from `docs/parts/` (never from a
    generator); deviation list against reference circuit and deep-read
-   constraints. Held as its own gate even in a rework. ⏸ *audit gate 4:
+   constraints. **Cost pass** before layout, the cheapest moment to
+   drop a line: `bom_cost.py build/net.kicad_net` (category mix,
+   assembly fees, standard-only, Extended passives, values to merge);
+   every Extended line keeps its written reason, every suggestion is
+   taken or declined in design-notes. Held as its own gate even in a
+   rework. ⏸ *audit gate 4:
    schematic PDF, netlist, checklist, deviations, single-fault table
    (+ FMEA).*
 5. **Library & 3D** — project library only (`lib/`, built by
@@ -104,7 +113,8 @@ point, accept limit) / `firmware` / `declined with numbers`, with fix location.
    `hardware/drc-allowlist.txt` (`drc_gate.py`). ⏸ *audit gate 6:
    renders, DRC, allowlist, resistance budget, skew table.*
 7. **Production** — `scripts/export_production.sh`;
-   `production/README.md` with the isometric render first; revision +
+   `production/README.md` with the isometric render first and the
+   counts from `bom_cost.py <net> --pcb <board> --markdown`; revision +
    date in title blocks and silk (silk revision = tag); changelog.
    ⏸ *audit gate 7 of the release candidate **before** the first order
    tag*, then tag. Stock, category and assembly type re-checked **on
@@ -118,11 +128,12 @@ point, accept limit) / `firmware` / `declined with numbers`, with fix location.
 
 ```
 <board>/
-├── hardware/           KiCad project, .kicad_dru, drc-allowlist.txt
+├── hardware/           KiCad project, .kicad_dru, drc-allowlist.txt, waivers.txt
 ├── lib/                manifest.json, lib_patches.py, silk-kinds.json → symbols,
 │                       footprints, 3d/ (${KIPRJMOD} paths), built by build_lib.py
 ├── docs/               requirements, key-values, design-notes, calculations,
 │                       interfaces, (fmea), datasheets/, parts/, netlist-expect.json,
+│                       rails-expect.json,
 │                       audits/, retrospective
 ├── production/rev<X>/  gerbers.zip, bom.csv, cpl.csv, pdfs, step, erc/drc
 ├── production/README.md · renders/rev<X>/ · scripts/ · rotation-corrections.csv · CHANGELOG.md
@@ -223,7 +234,7 @@ recommend one, wait.
 - `references/checklists.md` — gate-1 catalog, single-fault table, deep-read constraint types, pre-layout, hand-fitted parts, 2-layer, footprint validation, layout, handover, audit response.
 - `references/jlcpcb-rules.md` — fab and economic-PCBA constraints (verified 2026-10-16), export settings, surcharges.
 - `references/calculations.md` — template, standard set, power budget, low-Iq battery, resistance budget, igniter energy.
-- `references/doc-templates.md` — parts summary, key-values, interfaces, production README, changelog, FMEA, firmware notes, audit table.
+- `references/doc-templates.md` — parts summary (with feedback reference), key-values, interfaces, production README, changelog, FMEA, firmware notes, rails-expect.json, waivers, audit table.
 - `references/kicad-generation.md` — scripted schematic/board generation and pcbnew pitfalls, Freerouting scope, verify-the-verifier.
 - `references/lessons-learned.md` — the boards behind the rules; append after each retrospective.
 - `assets/jlcpcb-4layer.kicad_dru`, `assets/rotation-corrections.csv`

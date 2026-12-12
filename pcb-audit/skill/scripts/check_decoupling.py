@@ -12,7 +12,7 @@ Usage:
   kicad-cli sch export netlist -o build/net.kicad_net hardware/<board>.kicad_sch
   check_decoupling.py build/net.kicad_net [hardware/<board>.kicad_pcb]
         [--max-dist 2.0] [--gnd-via-dist 1.0] [--cap-refs REGEX] [--gnd-net REGEX]
-        [--json] [--self-test] [--write-fixtures DIR]
+        [--json] [--findings OUT.json] [--waivers FILE ...] [--self-test] [--write-fixtures DIR]
 
 Netlist checks (gate 4, board optional):
   D1 major    unassigned cap: a capacitor shares a net with a supply pin
@@ -36,7 +36,14 @@ The table also gives the routed copper length pin -> cap (tracks and arcs, layer
 counted, zones ignored; pcb_board.route) next to the straight edge/centre distances: a
 distance claim is checked against the routed number, never the straight line.
 
-Exit 1 on any blocker or major, 0 otherwise, 2 on usage. The Decouples field is
+--findings OUT.json writes every finding in the shared schema (findings.py, findings/1): rule D1-D7,
+gate 4 for the netlist checks and 6 for the board checks (a D2 found on the board too), anchors cap,
+target part and pin, net; the fingerprint stays the same across revisions while the anchors do. Two
+runs on the same files give the same bytes. --waivers FILE (hardware/waivers.txt) applies the
+project's waivers to this script's exit code; waived findings stay listed, marked. A blocker is never
+waived; stale waivers are judged by findings_gate.py over all findings files, not here.
+
+Exit 1 on any blocker or major that is not waived, 0 otherwise, 2 on usage. The Decouples field is
 read from the netlist comp in both forms KiCad writes:
 (property (name "Decouples") (value "U1:12")) and (fields (field (name "Decouples") "U1:12")).
 """
@@ -53,6 +60,7 @@ from pcb_board import load as load_pcb, pad_dist, poly_point_dist, route, track_
 from sexpr import find, first, parse  # noqa: E402
 
 SEV_ORDER = {"blocker": 0, "major": 1, "minor": 2, "note": 3}
+JSON_KEYS = ("check", "severity", "cap", "target", "message")   # --json stays as before 0.3.0
 DEF_CAP = r"^C\d+$"
 DEF_GND = r"(^|/)(A|D|P|S)?(GND|VSS)\w*$|(^|/)0V$"
 
@@ -112,10 +120,15 @@ def analyse(net_path, pcb_path=None, max_dist=2.0, gnd_via_dist=1.0, cap_refs=DE
     comps, nets = load_netlist(net_path)
     is_cap_ref = re.compile(cap_refs)
     is_gnd = re.compile(gnd_net, re.I)
-    findings, rows = [], []
+    findings, rows, anchors, supply_nets_ref = [], [], {}, set()
 
     def add(check, sev, cap, target, msg):
         findings.append({"check": check, "severity": sev, "cap": cap, "target": target, "message": msg})
+        tr, _, tp_ = target.partition(":")
+        net = comps.get(tr, {}).get("pins", {}).get(tp_, {}).get("net") if tp_ else None
+        if net is None and cap != "-" and target == "-":
+            net = ",".join(sorted(n for n in (i["net"] for i in comps[cap]["pins"].values()) if n in supply_nets_ref))
+        anchors[id(findings[-1])] = net or ""
 
     caps = {r for r, c in comps.items() if is_cap_ref.match(r) or "Decouples" in c["fields"]}
     assign, bulk = {}, set()
@@ -145,6 +158,7 @@ def analyse(net_path, pcb_path=None, max_dist=2.0, gnd_via_dist=1.0, cap_refs=DE
                 if info["type"] == "power_in" and not is_gnd.search(info["net"]):
                     supply.add((ref, pin))
     supply_nets = {comps[r]["pins"][p]["net"] for r, p in supply}
+    supply_nets_ref |= supply_nets
 
     def cap_nets(r):
         return {i["net"] for i in comps[r]["pins"].values()}
@@ -192,14 +206,17 @@ def analyse(net_path, pcb_path=None, max_dist=2.0, gnd_via_dist=1.0, cap_refs=DE
                 tp = next((p for p in fps.get(tref, []) if p.num == tpin), None)
                 if tp is None:
                     add("D2", "blocker", r, f"{tref}:{tpin}", f"{tref} pad {tpin} not on the board (update PCB from schematic)")
+                    findings[-1]["board"] = True
                 elif r not in fps:
                     add("D2", "blocker", r, f"{tref}:{tpin}", f"{r} not on the board (update PCB from schematic)")
+                    findings[-1]["board"] = True
                 else:
                     cp = [p for p in fps[r] if p.net == tp.net]
                     ret = [p for p in fps[r] if p.net != tp.net]
                     if not cp:
                         add("D2", "blocker", r, f"{tref}:{tpin}", f"board: {r} has no pad on {short(tp.net)} "
                             f"(pad nets differ from the netlist; update PCB from schematic)")
+                        findings[-1]["board"] = True
                     else:
                         c = min(cp, key=lambda p: pad_dist(p, tp))
                         d = pad_dist(c, tp)
@@ -238,11 +255,48 @@ def analyse(net_path, pcb_path=None, max_dist=2.0, gnd_via_dist=1.0, cap_refs=DE
             rows.append(row)
     for r in sorted(bulk):
         rows.append({"cap": r, "decouples": "bulk", "net": ", ".join(sorted(short(n) for n in cap_nets(r))), "verdict": "ok"})
+    for f in findings:
+        f["_net"] = anchors.get(id(f), "")
     findings.sort(key=lambda f: (SEV_ORDER[f["severity"]], f["check"], f["cap"], f["target"]))
     summary = {s: sum(1 for f in findings if f["severity"] == s) for s in SEV_ORDER}
     summary.update({"caps": len(caps), "assigned": len(assign), "bulk": len(bulk), "supply_pins": len(supply),
                     "board": bool(pcb_path), "no_field_anywhere": not assign and not bulk})
     return rows, findings, summary
+
+
+BOARD_CHECKS = {"D4", "D5", "D6", "D7"}
+
+
+def to_findings(findings, net_path, pcb_path=None):
+    """Script findings -> schema findings/1 records (findings.py)."""
+    from findings import make_finding, rel
+    ref = "check_decoupling.py " + rel(net_path) + (" " + rel(pcb_path) if pcb_path else "")
+    out = []
+    for f in findings:
+        comps_ = sorted({x for x in (f["cap"], f["target"].partition(":")[0]) if x and x != "-"})
+        pin = f["target"] if re.fullmatch(r"[A-Za-z_#][\w#]*:[\w.+-]+", f["target"]) else None
+        board = f["check"] in BOARD_CHECKS or f.get("board", False)
+        key = ("board" if f.get("board") else "") + ("" if pin or f["target"] == "-" else f["target"])
+        who = f["cap"] if f["target"] == "-" else (f["target"] if f["cap"] == "-" else f"{f['cap']} -> {f['target']}")
+        out.append(make_finding(
+            rule_id=f["check"], source="check_decoupling.py", gate=6 if board else 4, severity=f["severity"],
+            confidence="deterministic", summary=f"{who}: {f['message']}",
+            evidence=[{"kind": "script_output", "ref": ref, "value": f"{f['check']} {who}"}],
+            components=comps_, nets=[n for n in f.get("_net", "").split(",") if n],
+            pins=[pin] if pin else [], key=key))
+    return out
+
+
+def waive(findings, schema_findings, waiver_paths):
+    """Mark script findings waived (in place) from the waiver files; returns the schema list marked."""
+    from findings import apply_waivers, load_waivers
+    ws = []
+    for w in waiver_paths:
+        ws += load_waivers(w)
+    marked, _stale, _notes = apply_waivers(schema_findings, ws)
+    for f, m in zip(findings, marked):
+        f["waived"] = bool(m.get("waived"))
+    return marked
 
 
 def fmt(v):
@@ -266,7 +320,7 @@ def report(rows, findings, summary, max_dist):
         print("\nFindings:")
         for f in findings:
             who = f["cap"] if f["target"] == "-" else (f["target"] if f["cap"] == "-" else f"{f['cap']} -> {f['target']}")
-            print(f"  {f['check']} {f['severity']:<8}{who}: {f['message']}")
+            print(f"  {f['check']} {f['severity']:<8}{who}: {f['message']}" + ("  (waived)" if f.get("waived") else ""))
     print(f"\n{summary['caps']} caps, {summary['assigned']} assigned, {summary['bulk']} bulk, {summary['supply_pins']} supply pins; "
           f"blocker {summary['blocker']}, major {summary['major']}, minor {summary['minor']}  (max-dist {max_dist:g} mm)")
 
@@ -412,10 +466,25 @@ def self_test():
     # netlist only (gate 4): D1/D2 still caught, no layout checks
     _, f2, s2 = analyse(paths["planted"][0])
     assert not s2["board"] and {"D1", "D2"} <= {x["check"] for x in f2} and not {"D4", "D5", "D6", "D7"} & {x["check"] for x in f2}
+    # schema findings: one per script finding, gates 4/6, deterministic; waivers mark, never on a blocker
+    from findings import dumps_findings
+    _, fp_, _ = analyse(*paths["planted"])
+    sch = to_findings(fp_, *paths["planted"])
+    assert len(sch) == len(fp_) and {x["gate"] for x in sch} == {4, 6}, sch
+    assert dumps_findings(sch, "check_decoupling.py", paths["planted"], "") == \
+        dumps_findings(to_findings(analyse(*paths["planted"])[1], *paths["planted"]), "check_decoupling.py", paths["planted"], "")
+    by = {(x["rule_id"], tuple(x.get("pins", []))): x["fingerprint"] for x in sch}
+    wp = os.path.join(tmp, "waivers.txt")
+    open(wp, "w").write(f"{by[('D3', ('U1:5',))]} | U1:5 # datasheet allows U1.5 to share C1\n"
+                        f"{by[('D2', ('U1:4',))]} | C7 # a blocker cannot be waived\n")
+    waive(f2, to_findings(f2, paths["planted"][0]), [wp])
+    w = {(x["check"], x["target"]): x.get("waived") for x in f2}
+    assert w[("D3", "U1:5")] and not w[("D2", "U1:4")] and not w[("D1", "-")], w
     shutil.rmtree(tmp, ignore_errors=True)
     print("self-test OK: both fixture pairs pass board <-> netlist parity; clean variant passes (property and fields forms, rotated cap, numbered nets, T-join); "
           "planted variant flags unassigned C6, C7 on another net, uncovered U1.5, swapped C1/C2 (distance, plane path, "
-          "nearest cap), via-first C4, zone-fed C5 without GND via")
+          "nearest cap), via-first C4, zone-fed C5 without GND via; schema findings deterministic, a waiver marks D3 "
+          "and never the D2 blocker")
 
 
 def main(argv):
@@ -434,6 +503,12 @@ def main(argv):
         if argv[i] in opts and i + 1 < len(argv):
             opts[argv[i]] = argv[i + 1] if argv[i] in ("--cap-refs", "--gnd-net") else float(argv[i + 1])
             i += 2
+        elif argv[i] == "--findings":
+            i += 2
+        elif argv[i] == "--waivers":
+            i += 1
+            while i < len(argv) and not argv[i].startswith("--"):
+                i += 1
         elif argv[i].startswith("--"):
             i += 1
         else:
@@ -443,11 +518,31 @@ def main(argv):
         return 2
     rows, findings, summary = analyse(pos[0], pos[1] if len(pos) > 1 else None, opts["--max-dist"],
                                       opts["--gnd-via-dist"], opts["--cap-refs"], opts["--gnd-net"])
+    pcb = pos[1] if len(pos) > 1 else None
+    wpaths = []
+    if "--waivers" in argv:
+        j = argv.index("--waivers") + 1
+        while j < len(argv) and not argv[j].startswith("--"):
+            wpaths.append(argv[j]); j += 1
+    schema = None
+    if "--findings" in argv or wpaths:
+        from findings import FindingsError, write_findings
+        try:
+            schema = to_findings(findings, pos[0], pcb)
+            if wpaths:
+                schema = waive(findings, schema, wpaths)
+            if "--findings" in argv:
+                write_findings(argv[argv.index("--findings") + 1], schema, "check_decoupling.py",
+                               [p for p in (pos[0], pcb) if p])
+        except (FindingsError, ValueError, OSError, IndexError) as e:
+            print(f"check_decoupling: {e}", file=sys.stderr)
+            return 2
     if "--json" in argv:
-        print(json.dumps({"rows": rows, "findings": findings, "summary": summary}, indent=1))
+        print(json.dumps({"rows": rows, "findings": [{k: v for k, v in f.items() if k in JSON_KEYS} for f in findings],
+                          "summary": summary}, indent=1))
     else:
         report(rows, findings, summary, opts["--max-dist"])
-    return 1 if summary["blocker"] or summary["major"] else 0
+    return 1 if any(f["severity"] in ("blocker", "major") and not f.get("waived") for f in findings) else 0
 
 
 if __name__ == "__main__":

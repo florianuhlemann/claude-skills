@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      # Optional: the private terms of check_private.sh from a repository secret (one regex per line).
+      # Without the secret only e-mail addresses are checked. Secrets are not passed to pull requests from forks.
+      - name: private terms (optional)
+        env:
+          PRIVATE_TERMS: ${{ secrets.PRIVATE_TERMS }}
+        run: |
+          if [ -n "$PRIVATE_TERMS" ]; then
+            printf '%s\n' "$PRIVATE_TERMS" > "$RUNNER_TEMP/private-terms.txt"
+            echo "PRIVATE_TERMS_FILE=$RUNNER_TEMP/private-terms.txt" >> "$GITHUB_ENV"
+          fi
+
+      - name: repo tools self-tests
+        run: |
+          python3 -I tools/check_skill_metadata.py --self-test
+          python3 -I tools/check_shared_copies.py --self-test
+
+      # Syntax, self-tests, frontmatter limits, bundle freshness, shared copies, privacy, per skill
+      - name: check_skill pcb-design
+        run: bash tools/check_skill.sh pcb-design
+      - name: check_skill pcb-audit
+        run: bash tools/check_skill.sh pcb-audit
+
+      - name: description length (all skills)
+        run: python3 -I tools/check_skill_metadata.py
+      - name: shared-script copies
+        run: python3 -I tools/check_shared_copies.py
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install ruff (pinned, so a ruff release cannot turn CI red)
+        run: python -m pip install --disable-pip-version-check ruff==0.17.7
+      # Narrow gate: syntax errors, broken comparisons/statements, undefined names, redefinitions,
+      # mutable defaults, bare except. No style rules.
+      - name: ruff (narrow gate)
+        run: >
+          ruff check --isolated --target-version py310
+          --select E9,F63,F7,F82,F811,B006,E722
+          pcb-design/skill/scripts pcb-audit/skill/scripts tools

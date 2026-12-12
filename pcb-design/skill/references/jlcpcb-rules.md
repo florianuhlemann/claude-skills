@@ -65,9 +65,24 @@ page (jlcpcb.com/parts) and recorded with the date:
    hypothesis, not documented by JLC); `jlc_search.py` should surface
    the field, and the parts-page label is the authority.
 
-- **Basic**: no setup fee. **Preferred extended**: fee waived.
-  **Extended**: setup fee per reel per order (fee structure changed
-  2025-12-19). Parts migrate between categories — e.g. some 10 nF
+- **Basic**: no feeder fee. **Preferred extended**: feeder fee waived
+  on Economic PCBA. **Extended**: feeder loading fee per part type per
+  order. Published fees (jlcpcb.com/help/article/pcb-assembly-price,
+  updated 2026-10-22; the quote is the authority):
+
+  | Fee | Economic PCBA | Standard PCBA |
+  |---|---|---|
+  | Setup | $8.18 | $25.56 single side, $51.12 double side |
+  | Feeder loading | $3.07 per Extended type | $1.53 per type, Basic included |
+  | Stencil | $1.53 | $8.21 single, $16.42 double |
+  | SMT joint | $0.0016 | $0.0016 (less above 50k joints) |
+  | THT (manual) | $0.0164 per joint + $3.58 hand soldering per order | same |
+
+  So on Economic every Extended line costs about three dollars per
+  order, a standard-only part adds the Standard setup, stencil and a fee
+  for every line, and a line merged away saves its feeder fee.
+  `scripts/bom_cost.py` applies this table to the netlist (its `FEES`
+  carry the date; `--fees` overrides). Parts migrate between categories — e.g. some 10 nF
   X7R/C0G capacitors that were Basic are now Extended. **Check the
   category live** (`scripts/jlc_search.py` or the parts page) and
   record `JLC_Category` with the date in the symbol field.

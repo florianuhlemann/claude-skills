@@ -49,7 +49,8 @@ EC-table footnotes. Tick each type as "applies / value / checked":
 - MCU: bonded/shared pins in small packages vs. alternate-function table; strapping/boot pins
 - **fitted vendor** — the summary quotes the datasheet of the part on the BOM (ST ≠ TI for "pin-compatible" op-amps: input range vs. V+, footnotes)
 - thermal: R_θJA **with its copper condition** (board, layers, copper weight, area); if it differs from this board, recompute (JEDEC 4L numbers on a 2L board are fiction)
-- every error term with a **sign**: DC-bias direction of timing caps, bias-current direction, hysteresis as specified (not as remembered)
+- every error term with a **sign**: DC-bias direction of timing caps, bias-current direction (FB/ADJ current written positive **into** the pin, as `docs/rails-expect.json` takes it), hysteresis as specified (not as remembered)
+- regulators and threshold pins: reference voltage min/typ/max with its page and temperature range (the "Feedback reference" table of the parts template), the input to `docs/rails-expect.json`
 
 ## Pre-layout checklist (schematic)
 
@@ -57,6 +58,7 @@ Power
 - [ ] Decoupling per power pin; bulk at every regulator in/out, DC-bias derated.
 - [ ] Every cap sharing a net with an IC supply pin carries `Decouples` = `<ref>:<pin number>` (several comma-separated, `U1:12,U1:34`; pin numbers, never names) or `Decouples=bulk`; the ratsnest cannot show the assignment, the field does.
 - [ ] Regulator stability caps per datasheet; dissipation at Vin max, Iout max, `calc_ambient`.
+- [ ] `docs/rails-expect.json`: one check per regulator output and threshold divider, Vref and window from `docs/parts/` and the requirements (never from the schematic); the worst case over resistor tolerance, Vref range and FB current stays inside the window (pcb-audit's `check_rails.py` recomputes it from the netlist).
 - [ ] Input protection: reverse polarity, overvoltage, fuse. **Sub-1.5 V inputs:** no LCSC P-FET is specified for R_DS(on) below −1.5 V — use a low-side N-FET with the gate from a diode-OR of VBAT and the boosted rail, plus a Schottky bypass for start-up. A keyed holder is not reverse-polarity protection.
 - [ ] Low-quiescent battery devices: rail currents converted to **cell current** (V_out/V_in/η); FB-pin leakage vs. divider impedance; PFM reference offset (~+3 %); quiescent current of everything permanently on the rail; Zener/TVS leakage at the working voltage.
 - [ ] Supply window of every part (incl. display/UI modules) inside the rail's **actual** min…max over temperature.
@@ -74,6 +76,12 @@ Radio / RF, sensors, mechanical, user
 
 Documentation
 - [ ] Part fields complete (LCSC, MPN, manufacturer, category with date, assembly type, stock, value/tolerance/rating/package); no standard-only part unless standard PCBA was accepted at gate 2; title blocks; `docs/key-values.md` started; firmware notes section started in design-notes.
+
+Cost (`bom_cost.py build/net.kicad_net`, before layout)
+- [ ] No standard-only part, or Standard PCBA accepted at gate 2 with the fee difference the script prints.
+- [ ] No Extended resistor, capacitor, inductor or ferrite without a written reason (value, tolerance, rating or size that no Basic part has).
+- [ ] Every suggestion answered in design-notes: one package per value; near resistor values merged where the circuit allows (dividers, current-set and sense resistors excluded); one decoupling value per package where the datasheets allow; a single-placement Extended line replaced or kept with its reason.
+- [ ] Every JLC-placed part has an LCSC number and a dated `JLC_Category`; categories older than a month re-checked (`--live` with network).
 
 ## Hand-fitted and mating parts (phase 5, `Fit=hand` and anything that mates)
 
@@ -128,12 +136,12 @@ Documentation
 
 ## Handover checklist (production gate)
 
-- [ ] Gate-7 audit of the release candidate done and answered **before** the first order tag.
+- [ ] Gate-7 audit of the release candidate done and answered **before** the first order tag; nothing electrical, mechanical or production changed between the audited commit and the tag (pcb-audit's `diff_revisions.py <audited> <tag candidate> --expect-no-changes-in electrical,mechanical,production`).
 - [ ] ERC and DRC clean (reports in `production/rev<X>/`); stale-value lint clean.
 - [ ] If the project has generators: re-run, no diff under `hardware/`, schematic ↔ board parity.
 - [ ] Export chain outputs complete; CPL includes THT parts; rotations checked in JLC preview; table updated.
 - [ ] Holes on pads in the exported files: pcb-audit's `check_fab_files.py` on the production gerbers folder clean (or gerbers and drills opened together in one viewer).
-- [ ] BOM: every line LCSC + live category + live assembly type + stock ≥ `quantity` × qty + attrition; thin parts flagged; extended and standard-only parts listed with reasons; Basic/Preferred/Extended and standard-only counts in README.
+- [ ] BOM: every line LCSC + live category + live assembly type + stock ≥ `quantity` × qty + attrition; thin parts flagged; extended and standard-only parts listed with reasons; Basic/Preferred/Extended and standard-only counts in README (`bom_cost.py <net> --pcb <board> --qty <quantity> --live --markdown`).
 - [ ] Hand-assembled parts (if any) with their plan and cost in README.
 - [ ] `production/README.md` (isometric render at the top, release link, what it does), `bom_handfit.csv` with the hand-assembly plan, `CHANGELOG.md`, revision/date in **all** title blocks and silk, firmware notes current, STEP exported for the case owner, git tag on `main`.
 - [ ] Order-day re-check scheduled: stock, category, DFM, preview.
@@ -156,3 +164,8 @@ part, the neck does not exist in the fill). The audit's **when** column
 (`before ordering` / `this spin if cheap` / `next revision` / `docs`)
 sets the order of work. A sign-off holds for the revision it was
 measured on; an audit reads as authoritative, and it isn't.
+
+A script finding answered `decided` that the scripts will keep reporting
+(cited in the report as `[fp:<fingerprint>]`) gets a line in
+`hardware/waivers.txt` with the justification and `rev=`; a blocker is
+never waived, and a waiver whose finding has gone is removed.

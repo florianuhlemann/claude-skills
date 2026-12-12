@@ -16,6 +16,8 @@ record the gap (see "Coverage" below).
 - Gate 1 requirements · Gate 2 architecture and parts · Gate 3 datasheets and calculations
 - Gate 4 schematic · Gate 5 library and 3D · Gate 6 layout · Gate 7 production · Gate 8 audit response and retrospective
 - Independent audit before the first order tag
+- Script findings and waivers
+- Closing an audit: gate summary and report gate
 - Self-audit checklist
 - Severity, "when" and status guide
 
@@ -32,9 +34,12 @@ recompute. `bash scripts/preflight.sh` prints the tier.
 | ERC | shipped report read: date, severity settings, errors and warnings; taken as given | re-run, compared with the shipped report |
 | DRC | shipped report read (date, rules file, exclusions); parity from `pcb_nets.py`; fab minimums from `board_stats.py` (narrowest track per class, via and drill table); clearance itself taken as given | re-run with the project rules and schematic parity through `drc_gate.py` |
 | Copper, zones, lengths | `board_stats.py`, `net_path.py`, `check_decoupling.py`, pad-exit and geometry lints: all read the board file | same |
+| Rails | `check_rails.py` on the netlist (export or `--write-net`) against `docs/rails-expect.json` | same, on the fresh export |
+| Changes since the last audit | `diff_revisions.py <tag> WORKTREE`: board, BOM/CPL and findings of both revisions | same (the schematic is compared through the board) |
 | Fab files | `check_fab_files.py` on the shipped gerbers/drills (folder or `gerbers.zip`), `--board` and `--size` | same; a fresh export does not replace the files that will be ordered |
 | BOM / CPL | CSVs read and cross-checked against the board | same |
 | Live parts data | JLC/LCSC pages when reachable; otherwise the project's dated table, named as taken as given | same |
+| Cost | `bom_cost.py` on the netlist (and the board at gate 7): category mix, assembly fees, lines that could go | same |
 
 The report's "Checks run" names the tier and, for each item taken as
 given, what it was and its date: shipped ERC/DRC reports, live stock not
@@ -60,6 +65,8 @@ Flag spelling differs between KiCad releases: `kicad-cli <cmd> --help`.
 | `docs/design-notes.md`, `docs/calculations.md` (C-nn), `docs/key-values.md` | 2–8 | reduced: claims checked against the board only, no traceability check |
 | `docs/parts/<mpn>.md`, `docs/datasheets/` | 3, 4 | reduced: datasheets fetched by the auditor, list which |
 | `docs/netlist-expect.json` (+ `scripts/netlist_checks.py`) | 4 | reduced: auditor writes a pin map for the ICs it audits, from the datasheets, and says so |
+| `docs/rails-expect.json` (Vref and window per regulator, from `docs/parts/`) | 3, 4 | reduced: `check_rails.py --discover` lists the dividers; the auditor recomputes each by hand from the datasheet and says so |
+| `hardware/waivers.txt` | 4–7 | none needed: every script finding is then open until answered |
 | netlist export (`*.kicad_net`, in the package or `build/`) | 4, 6 | Tier A: `pcb_nets.py --write-net`; parity not provable, say so |
 | `hardware/*.kicad_sch`, `*.kicad_pcb`, `*.kicad_pro`, `.kicad_dru` | 4–7 | no schematic/board audit possible: stop and ask |
 | `hardware/drc-allowlist.txt` | 6, 7 | every DRC warning becomes a finding until justified |
@@ -106,6 +113,13 @@ tables, deviation acceptances), `docs/calculations.md` rows marked ✓,
 `docs/key-values.md`, `hardware/drc-allowlist.txt`, lint tables, earlier
 audit reports and their response tables, CHANGELOG lines saying
 "closed" or "fixed", `production/README.md` "verified" items.
+
+**Scope first:** `diff_revisions.py <revision the claims were made on>
+WORKTREE --markdown build/changes.md` lists what changed and which gates
+re-run; a claim in an area the diff touches is re-measured first, and
+`--pairs <claims.txt>` measures every claimed length in both revisions at
+once. The diff narrows the order of work, not the sweep: a claim the diff
+does not touch is still checked.
 
 **Per sign-off:** what is claimed · the evidence behind it (which
 revision, measured how) · the measurement now (tool and output) ·
@@ -195,6 +209,12 @@ JLC parts pages.
   window inside the rail's actual min…max over temperature.
 - Every rail's consumers sum to the regulator's rating with margin; cost
   stated in one line; placement sketch if the form factor is open.
+- Cost, once the schematic exists (gate 4) and on the release candidate
+  (gate 7): `bom_cost.py build/net.kicad_net`. A standard-only part
+  without a gate-2 acceptance, an Extended passive without a reason, or
+  a merge suggestion nobody answered is a finding (usually `minor`,
+  `this spin if cheap`; `major` for an unaccepted standard-only part,
+  which changes the order type).
 
 ## Gate 3 — datasheets and calculations
 
@@ -226,6 +246,14 @@ Against: `docs/parts/<mpn>.md`, `docs/datasheets/`, `docs/calculations.md`.
   datasheet contradicts itself (a table against a note), which wins and why.
 - Calculations: spot-recompute every C-nn that a protection, a rating or a
   key value depends on, with the values actually in the netlist.
+- **Rail and threshold dividers:** `check_rails.py build/net.kicad_net
+  --discover --corrupt`. Each regulator's Vref (min/typ/max with page) and
+  output window in `docs/rails-expect.json` are spot-checked against the
+  fitted vendor's datasheet and the requirement; the worst case over every
+  corner (Vref, each resistor's tolerance, FB current with its sign) must
+  sit inside the window. `RAIL-BORDER` is a nominal that passes and a
+  worst case that does not; every `RAIL-UNVERIFIED` divider is justified
+  or becomes a finding.
 - `docs/key-values.md` exists, each value used in more than one place is
   listed with its C-nn.
 
@@ -241,12 +269,14 @@ the single-fault table.
    once — it must report "corruption detected". Tier A without an export:
    the same on `pcb_nets.py --write-net` output. Remaining pins by hand
    against the reference circuit **and** the deep-read constraints.
+   Then `check_rails.py` (gate 3 item above) on the same netlist: the
+   dividers it computes are the ones actually wired.
 3. **Per-resistor power:** V²/R (or I²R) in the worst held state vs. the
    package rating derated at `calc_ambient`. **Per-indicator fault case:**
    the LED is visibly lit/dark in the fault it exists for, with the real
    V_F and gain. Duplicated parts: own gate resistor, current sharing.
-4. **Decoupling assignment:** `check_decoupling.py build/net.kicad_net`
-   (no board yet: D1–D3). Every cap on a supply net carries `Decouples`
+4. **Decoupling assignment:** `check_decoupling.py build/net.kicad_net
+   --findings build/findings/decoupling.json` (no board yet: D1–D3). Every cap on a supply net carries `Decouples`
    (`<ref>:<pin number>` or `bulk`), each assigned cap is on its pin's net,
    each supply pin has its cap or a datasheet reason for sharing.
 5. **Reset state of pins in the measurement chain.** Before firmware runs,
@@ -370,6 +400,10 @@ git tags, the live JLC pages.
 - **Revision parity:** silk revision = tag about to be set; title blocks,
   README, CHANGELOG and package folder name carry the same revision and
   date; the tag does not exist yet.
+- **Audited = shipped:** between the audited commit and the release
+  candidate, `diff_revisions.py <audited> <candidate>
+  --expect-no-changes-in electrical,mechanical,production` exits 0; any
+  change in those classes re-opens the gates it names.
 - **BOM/CPL consistency:** every BOM designator appears in the CPL and
   vice versa (DNP, hand-fit and excluded parts accounted for); no
   designator ranges (`R1-R5`) left in either file; LCSC on every JLC line;
@@ -389,6 +423,7 @@ git tags, the live JLC pages.
   | Paste over exposed-pad vias | vias or plated holes under a paste opening: tented, plugged, windowed paste, or accepted with X-ray |
   | Body-to-edge | parts closer than the fab's rule listed by ref for the DFM answer |
   | Copper layer count | gerber copper layers = board layers; drill files present; STEP exported; hand-fit BOM and plan present if any part is hand-fitted |
+  | Cost | `bom_cost.py <net> --pcb <board> --qty <quantity>`: no standard-only part unless accepted at gate 2; every Extended line with its written reason; each suggestion (package, near value, decoupling value, single Extended) taken or declined in design-notes; README counts equal the script's |
 
 - **Generators:** when the schematic, board or production files come
   from a generator, audit the file that gets built, never the table it
@@ -406,6 +441,10 @@ Against: the designer's response table, the board.
   not the tone.
 - Re-run the checks behind each `closed` item; an ID without an answer
   keeps the gate open. Cite earlier IDs with their report file name.
+- Script findings: re-run the scripts with `--findings`; a closed item's
+  fingerprint is gone (`diff_revisions.py` lists findings new, gone and
+  unchanged between the two revisions). A fingerprint that is still there
+  is not closed, whatever the response says.
 - After release: `docs/retrospective.md` exists; lessons recorded.
 
 ## Independent audit before the first order tag
@@ -413,6 +452,47 @@ Against: the designer's response table, the board.
 Run gates 4, 6 and 7 together on the release candidate before the first
 tag, not after each tag. Three audits after three tags, merged into one,
 would have saved two releases.
+
+## Script findings and waivers
+
+Scripts that support `--findings` (`check_decoupling.py`,
+`check_rails.py`; `gate_summary.py` passes it for them) write schema
+`findings/1` into `build/findings/`. Each finding has a fingerprint built
+from its rule and anchors (parts, pin numbers, named nets), so the same
+problem keeps its fingerprint across revisions and a moved pin gets a new
+one. `findings_gate.py build/findings/*.json --waivers
+hardware/waivers.txt` combines them:
+
+| Rule | Behaviour |
+|---|---|
+| open finding at `--fail-on` (default `major`) | gate fails |
+| waiver line `<fingerprint> \| <anchor> [\| rev=<rev>] # <justification>` | the finding is marked waived and stays in the list |
+| waiver without justification, or a fingerprint waived twice | input error (exit 2) |
+| waiver on a blocker | never accepted; the gate fails |
+| waiver that matches no current finding | stale: fails; remove it or find out why the finding went away |
+| waiver with an older or no `rev=` | listed as carried forward; `--strict` fails; re-confirmed in the report |
+
+The designer writes the waiver file; the auditor never edits it, reviews
+each new line against its source and lists it under "Decisions reviewed
+and endorsed". This is the allowlist rule of `drc_gate.py` applied to
+every script: exact match, a reason on every line, no stale lines.
+
+## Closing an audit: gate summary and report gate
+
+1. `gate_summary.py --gate <N>` (or without `--gate` for a stand-alone
+   audit) runs every check that applies at the gate on the project and
+   prints one table. `INCOMPLETE` means a required check could not run
+   (input missing): record it under "Not checked" or supply the input;
+   `WARN` lists are read item by item; `FAIL` items are findings or
+   answered ones. Paste the table into "Checks run".
+2. `findings_gate.py` result as one line in "Checks run" (the summary runs
+   it on the files it wrote).
+3. Write the report, then `check_report_sections.py
+   docs/audits/gate<N>-<date>.md --findings build/findings/*.json
+   --waivers hardware/waivers.txt`. The verdict is given only when it
+   exits 0: every section present and filled, no placeholder left, the
+   verdict consistent with the findings table, every open script finding
+   referenced by its fingerprint.
 
 ## Self-audit checklist
 

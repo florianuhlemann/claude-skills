@@ -21,6 +21,9 @@ Keep tables terse; put reasoning in design-notes.
 ## Recommended operating (p.N)
 | Parameter | Min | Typ | Max |
 
+## Feedback reference (regulators and threshold pins; p.N)
+| Pin | Reference | Min | Typ | Max | Condition / temperature range | FB/ADJ current (sign: + into the pin) |
+
 ## Reference circuit (p.N)
 Components and values from the typical application; layout
 guidelines (p.N) in one or two sentences.
@@ -73,6 +76,7 @@ The render comes first: the board is visible before any text.
 Fab: JLCPCB · 4 layers · JLC04161H-7628 · 1.6 mm · 1 oz outer / 0.5 oz inner
 Mask: green · Silk: white · Finish: HASL-LF (or ENIG, reason) · Qty: 2
 Assembly: economic · side(s): … · parts: … basic / … preferred / … extended · standard-only: 0 (see design-notes)
+<counts table from bom_cost.py <net> --pcb <board> --qty <n> --markdown: lines, placements, mix, fees with their date>
 Files: gerbers.zip, bom.csv, cpl.csv, assembly.pdf, board.step, erc.rpt, drc.rpt
 Order notes: <anything typed into the order form>
 Preview checked: rotations OK for packages …
@@ -139,6 +143,66 @@ every entry in "Previous values" and fails if one is found.
 - Display mount: … - Battery access / polarity marking / forbidden cells: …
 - Label text: …    - Deliverable to case owner: STEP from production/rev<X>/
 ```
+## docs/rails-expect.json (gate 3/4, read by pcb-audit's check_rails.py)
+
+Written from `docs/parts/` and the requirements, **never from the
+schematic**: the check recomputes each output from the divider actually
+in the netlist and compares it with this file, so a number copied from
+the schematic would confirm itself. One check per regulator output and
+per threshold divider (EN, UVLO, reset). Pin numbers, never names.
+
+```json
+{
+  "version": 1,
+  "gnd_nets": "^(GND|AGND|PGND)$",
+  "checks": [
+    {
+      "id": "U3-vout",
+      "kind": "feedback",
+      "ic": "U3",
+      "fb_pin": "3",
+      "out_net": "3V3",
+      "vref_v": {"min": 0.788, "typ": 0.8, "max": 0.812},
+      "vref_source": "docs/parts/<mpn>.md p.6, EC table, V_FB",
+      "expect_v": {"min": 3.201, "typ": 3.3, "max": 3.399},
+      "expect_source": "docs/requirements.md R-07 (3.3 V +-3 %)",
+      "r_tol_pct": 1.0,
+      "ifb_ua": {"min": -0.1, "max": 0.1}
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `kind` | `feedback`: Vout = Vref·(1 + Rt/Rb) + I_in·Rt · `adjust3` (LM317 style, Rt = OUT–ADJ, Rb = ADJ–GND): Vout = Vref·(1 + Rb/Rt) + I_adj·Rb · `threshold`: V_trip = V_th·(1 + Rt/Rb), `vref_v` is the pin threshold, `expect_v` the rail's trip window |
+| `ic`, `fb_pin`, `out_net` | the regulator, its FB/ADJ/EN pin number, the net the top resistor goes to |
+| `vref_v` | min/typ/max over the operating temperature range of the fitted vendor's part |
+| `vref_source` | must name the page (`p.6`) |
+| `expect_v` | the rail window the requirements or the loads allow, not the nominal ± a guess |
+| `expect_source` | requirement ID (`R-07`) or page |
+| `r_tol_pct` | resistor tolerance when the part has no `Tolerance` field (default 1.0) |
+| `ifb_ua` | FB input current in µA, **positive into the pin** (`adjust3`: positive out of the ADJ pin into the divider node); omit when negligible |
+
+The audit evaluates every tolerance corner; a nominal that passes and a
+worst case that does not is a finding (`RAIL-BORDER`).
+
+## hardware/waivers.txt (script findings the designer accepts)
+
+pcb-audit's check scripts give each finding a fingerprint
+(`D3:bc93509348be`). A finding answered `decided` that the scripts will
+keep reporting is waived here, one line each, by the designer (the
+auditor reviews, never edits):
+
+```
+# <fingerprint> | <anchor for the reader> | rev=<revision> # <justification with its source>
+D3:bc93509348be | U1:12 shares C7 with U1:13 | rev=v0.3 # datasheet p.12 allows one cap for both supply pins; design-notes §4.2
+```
+
+A blocker cannot be waived; a line whose finding has gone fails the
+audit (remove it); a line from an older revision is re-confirmed at the
+next audit (update `rev=`).
+
 ## Audit response table
 
 One table per audit report, headed with the report file name. Status

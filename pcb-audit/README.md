@@ -10,6 +10,11 @@ What the scripts check that DRC does not:
 - `check_fab_files.py`: a flash under every drill on both outer layers, all holes inside the outline, the outline equal to the documented size, and the drill table equal to the board's. A drill-origin offset passes every DRC.
 - `pcb_nets.py`: the board's pad nets against the netlist export (parity without KiCad), or as the netlist to audit when none ships.
 - `board_stats.py`: layers, stackup, finish, track classes, vias, fills and plane pieces, drill table, parts, and DFM evidence.
+- `check_rails.py`: each regulator's output (and each threshold divider) recomputed from the resistors actually in the netlist, worst case over every tolerance corner against a window written from the datasheet; undeclared dividers listed.
+- `bom_cost.py` (copy of pcb-design's): Basic/Preferred/Extended mix, standard-only parts, Economic vs Standard assembly fees, and BOM lines that could be merged away.
+- `diff_revisions.py`: what changed between two revisions (git tags, working tree or folders) after net renames are taken out, which gates must re-run, and whether the shipped revision equals the audited one.
+
+How an audit closes: `gate_summary.py` runs every check that applies at the gate and gives one table with PASS / WARN / FAIL / INCOMPLETE; scripts write their findings with stable fingerprints, accepted ones are waived with a reason in `hardware/waivers.txt` (`findings_gate.py`); `check_report_sections.py` holds the report back until every section is filled, no placeholder is left, the verdict matches the findings and every open script finding is cited.
 
 ## Install
 

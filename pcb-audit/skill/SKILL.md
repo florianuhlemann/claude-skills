@@ -2,7 +2,7 @@
 name: pcb-audit
 description: Independent audit of an existing KiCad 10 project before it moves on or is ordered — requirements, parts, datasheet claims, schematic and netlist, project library, layout, production files (gerbers, drills, BOM, CPL) checked against the project's requirements and the rules it claims to follow, with finding IDs, evidence, severity and a verdict per gate. Runs with or without KiCad installed (board, netlist and gerbers are parsed directly), re-measures every sign-off on the current revision, measures routed copper instead of straight lines, checks drills against copper in the fab files, and checks that each decoupling capacitor serves the pin it was added for. Use when the user asks to audit, review, check, verify or sign off a board, schematic, layout, gerbers, BOM or CPL, asks for a second opinion, a gate review or "is this ready to order", or when a design workflow hands a milestone over at a gate. Designing, routing or exporting a board is not this skill.
 metadata:
-  version: "0.2.1"
+  version: "0.4.0"
 ---
 
 # PCB audit (KiCad 10 → JLCPCB)
@@ -42,19 +42,27 @@ stories behind the rules are in `references/lessons-learned.md`.
 4. Inputs and coverage (`references/audit-procedure.md`): full with the
    standard structure, otherwise reduced, listing each missing input and
    what was done instead. Never fill a gap from memory.
-5. Evidence base, every audit: `board_stats.py`; `pcb_nets.py --netlist`
-   against the shipped export (parity), or `--write-net` when there is
-   none; `check_fab_files.py` on the gerbers. Tier B: the kicad-cli exports.
-6. **Sign-off sweep**: list every ✓, measurement and "closed" in the
-   review docs, allowlists, lint tables and audit responses; find the
-   evidence; re-measure on this board.
-7. Work through the gate's checks, write the report, give the verdict.
+5. Evidence base, every audit: `gate_summary.py --gate <N>` runs the
+   checks that apply (`board_stats.py`, `pcb_nets.py` parity or
+   `--write-net`, `audit_netlist.py`, `check_decoupling.py`,
+   `check_rails.py`, `check_fab_files.py`, lints, `findings_gate.py`) and
+   gives one table; `INCOMPLETE` names the missing input. Tier B: the
+   kicad-cli exports first.
+6. **Sign-off sweep**: `diff_revisions.py <last audited tag> WORKTREE`
+   for what changed and which gates re-run; then list every ✓,
+   measurement and "closed" in the review docs, allowlists, lint tables
+   and audit responses; find the evidence; re-measure on this board.
+7. Work through the gate's checks and write the report.
+8. **Report gate**: `check_report_sections.py <report> --findings
+   build/findings/*.json --waivers hardware/waivers.txt`; give the verdict
+   only on exit 0.
 
 ## Report (`references/findings-template.md`)
 
 - `docs/audits/gate<N>-<YYYY-MM-DD>.md`. Short: tables, one line of evidence per finding. The long essay form hid stale sign-offs across rounds.
 - Opens with the **standing questions**, one or two sentences each: correct (wiring, values, calculations)? manufacturable? would it work as built? borderline values that could fail? decisions to revisit? signed off as OK but not true on this revision?
 - Sections: findings · signed off but not true on this revision · checked and found correct (source per item) · decisions reviewed and endorsed · checks run (tier; what was taken as given) · not checked · designer response.
+- Headings exactly as in the template; a section with nothing to report says so in a line; a script finding is cited by its fingerprint `[fp:<rule>:<hex>]`.
 - ID `A<gate>-<nn>`, unique within the report; elsewhere cite it with the file name (`gate7-2026-10-19/A7-03`), since gate numbers repeat across revisions; a finding that comes back cites its earlier ID.
 - Severity `blocker` / `major` / `minor` / `note` drives the verdict; **when** says when to act: `before ordering` / `this spin if cheap` / `next revision` / `docs`.
 - Verdict per gate: `FAIL` on any blocker; `PASS with findings` with majors or minors; else `PASS`.
@@ -69,12 +77,17 @@ stories behind the rules are in `references/lessons-learned.md`.
    coating, capacitor voltage derating).
 2. **Architecture & parts**: every part re-checked **live** (category,
    stock, assembly type, date); UI parts placeable and inside the rail's
-   supply window; one standard-only part moves the board to standard PCBA.
+   supply window; one standard-only part moves the board to standard PCBA;
+   from gate 4 on, `bom_cost.py` on the netlist (fees, Extended passives,
+   lines that could be merged), each item answered in design-notes.
 3. **Datasheets & calculations**: every claim traced to a page of the
    **fitted vendor's** datasheet; every figure's test condition matches
    the board (JEDEC 4L thermal on a 2L board, another operating class's
    current row, a bootloader-mode baseline, another vendor's abs-max
-   sentence are findings); key C-nn recomputed; error terms signed.
+   sentence are findings); key C-nn recomputed; error terms signed;
+   every feedback and threshold divider through `check_rails.py`
+   (worst case over all tolerance corners against the window, Vref with
+   its page; undeclared dividers listed).
 4. **Schematic**: ERC (Tier B re-run, Tier A shipped report with its
    date); netlist pin by pin with `audit_netlist.py` and `--corrupt`;
    per-resistor power; indicators in their fault case; `check_decoupling.py`;
@@ -99,13 +112,16 @@ stories behind the rules are in `references/lessons-learned.md`.
    layers at every drill, holes inside the outline, outline = documented
    size; DRC cannot see export errors); DFM list (finish vs. finest
    pitch, no-substitute parts, mask dams, aux origin, inside corners,
-   loose THT parts, paste over exposed-pad vias); BOM ↔ CPL; revision
+   loose THT parts, paste over exposed-pad vias, cost via `bom_cost.py`); BOM ↔ CPL; revision
    parity; stale values and claims; **justification diversity** in
    allowlists and lint tables; **cross-document numbers** agree;
-   scenario walk-through on the release candidate. The **independent
+   scenario walk-through on the release candidate; **audited = shipped**
+   (`diff_revisions.py <audited> <candidate> --expect-no-changes-in
+   electrical,mechanical,production`). The **independent
    audit before the first order tag** covers gates 4, 6 and 7 together.
 8. **Retrospective**: every finding ID answered with its fix location;
-   closed items re-checked; premises in the responses checked.
+   closed items re-checked (a closed script finding's fingerprint is
+   gone); premises in the responses checked.
 
 ## Decoupling convention
 
@@ -118,6 +134,16 @@ without a cap (netlist); D4 distance above `--max-dist` (2.0 mm), D5 pin
 reaches its cap only through a via or the plane, D6 nearest same-net cap
 is another one, D7 no return via within 1 mm (board); the table adds the
 routed copper length. No field anywhere is itself a finding.
+
+## Script findings and waivers
+
+`check_decoupling.py` and `check_rails.py` write `--findings` in the
+shared schema (`findings.py`): a fingerprint from rule and anchors that
+survives rewording, sheet paths and automatic net names. A finding the
+designer accepts is waived in `hardware/waivers.txt` with a justification
+(the designer writes it, the auditor reviews it); `findings_gate.py`
+fails on open findings, on any waiver of a blocker and on stale waivers,
+and lists waivers carried from another revision.
 
 ## When to stop and ask
 
@@ -132,4 +158,4 @@ for fixes rather than findings.
 - `references/audit-procedure.md`: tiers, inputs and coverage, sign-off sweep, per-gate detail, self-audit checklist, severity and "when" guide.
 - `references/findings-template.md`: report skeleton with the standing questions and the response table.
 - `references/lessons-learned.md`: the incidents behind the audit rules.
-- `scripts/README.md`: the shipped scripts, by gate and tier.
+- `scripts/README.md`: the shipped scripts, by gate and tier, and the findings and waiver formats.

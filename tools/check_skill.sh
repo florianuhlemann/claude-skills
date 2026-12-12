@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Pre-commit check for one skill: syntax, self-tests, frontmatter, bundle freshness, privacy.
+# Pre-commit check for one skill: syntax, self-tests, frontmatter (incl. description length), bundle freshness,
+# shared-script copies, privacy.
 set -uo pipefail
 skill="${1:?usage: tools/check_skill.sh <skill>}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -13,6 +14,8 @@ ver="$(sed -n 's/^ *version: *"\{0,1\}\([0-9][0-9.]*\)"\{0,1\}/\1/p' "$dir/SKILL
 [ "$name" = "$skill" ] || fail "frontmatter name '$name' != folder '$skill'"
 [ -n "$ver" ] || fail "no metadata.version in SKILL.md"
 grep -q '^description: ' "$dir/SKILL.md" || fail "no description in frontmatter"
+python3 -I "$root/tools/check_skill_metadata.py" --quiet "$dir/SKILL.md" >/dev/null \
+  || { python3 -I "$root/tools/check_skill_metadata.py" "$dir/SKILL.md"; fail "frontmatter limits (description length, name)"; }
 if [ -f "$root/$skill/CHANGELOG.md" ] && [ -n "$ver" ]; then
   grep -q "^## $ver " "$root/$skill/CHANGELOG.md" || fail "CHANGELOG.md has no entry for $ver"
 fi
@@ -38,6 +41,8 @@ else
   echo "note: no $bundle (fine for an unreleased skill)"
 fi
 
-"$root/tools/check_private.sh" "$skill" || rc=1
+python3 -I "$root/tools/check_shared_copies.py" --repo "$root" >/dev/null \
+  || { python3 -I "$root/tools/check_shared_copies.py" --repo "$root"; fail "shared-script copies drifted"; }
+bash "$root/tools/check_private.sh" "$skill" || rc=1
 [ $rc = 0 ] && echo "check_skill: $skill OK ($ver)"
 exit $rc

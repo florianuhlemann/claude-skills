@@ -1,6 +1,6 @@
 # pcb-design
 
-Gated workflow for designing PCBs in KiCad 10 for JLCPCB fabrication and economic assembly: requirements → architecture → datasheet read → schematic → library → layout → production → retrospective. Ships design rules, LCSC sourcing, checklists, doc templates and `kicad-cli` scripts for ERC/DRC, library build, production export and CPL rotation fixes. Its checking counterpart is the separate **pcb-audit** skill, which audits the project at every gate.
+Gated workflow for designing PCBs in KiCad 10 for JLCPCB fabrication and economic assembly: requirements → architecture → datasheet read → schematic → library → layout → production → retrospective. Ships design rules, LCSC sourcing, checklists, doc templates and `kicad-cli` scripts for ERC/DRC, library build, production export and CPL rotation fixes, and a cost gate (`bom_cost.py`) that shows the Basic/Extended mix, the JLC assembly fees and the BOM lines that could be merged before layout. Its checking counterpart is the separate **pcb-audit** skill, which audits the project at every gate.
 
 ## Install
 

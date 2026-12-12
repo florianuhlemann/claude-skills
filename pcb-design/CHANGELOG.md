@@ -1,5 +1,19 @@
 # pcb-design skill — changelog
 
+## 0.9.0 — 2026-12-12
+Cost gate: the Basic/Extended mix, the assembly fees and the lines that could go, before layout.
+- New `scripts/bom_cost.py`: reads the netlist export (or pcb-audit's `pcb_nets.py --write-net`), optionally the board (sides, SMD/THT pads, DNP); BOM lines by LCSC number placed by JLC (Fit=hand, DNP, excluded apart); mix per category; Economic vs Standard assembly fees for `--qty` boards from JLC's published fees (`FEES`, dated 2026-10-22, `--fees` overrides); findings STD-ONLY (with the fee difference), EXT-PASSIVE, NO-LCSC, STALE (category older than `--max-age` days); suggestions PACKAGE (same value in two packages), NEAR-VALUE (resistors within `--merge-pct`, not for Tolerance <= 0.5 % or a pin on a FB/ADJ/SENSE/ISET net), DECOUPLING (two decoupling values within 2.2x in one package), SINGLE-EXT; `--live` compares with jlc_search.py; `--markdown` writes the README counts; `--strict`, `--max-extended`. Self-test with a planted standard-only part, Extended passive, missing LCSC, stale date and merge candidates. Why: cost was one line at gate 2; nothing showed which lines cost money or could be merged while the schematic was still cheap to change.
+- `SKILL.md`: gate 4 ends with the cost pass (`bom_cost.py`), each Extended line and suggestion answered in design-notes; gate 7 README counts from the script. 235 → 241 lines, description unchanged.
+- `references/jlcpcb-rules.md`: the published fee table (Economic $8.18 setup, $3.07 per Extended type; Standard $25.56/$51.12 setup, $1.53 per type including Basic; stencil, joints, THT) with source and date, replacing "fee structure changed 2025-12-19".
+- `references/checklists.md`: pre-layout cost block; handover BOM item names the script. `references/doc-templates.md`: production README takes the counts table. `scripts/README.md` (thirteen scripts), `scripts/preflight.sh` (self-test), `README.md`.
+- pcb-audit ships a copy (header line); `tools/check_shared_copies.py` keeps them equal.
+
+## 0.8.0 — 2026-12-12
+Designer side of pcb-audit 0.3.0: rail expectations and waivers.
+- `references/doc-templates.md`: parts template gains a "Feedback reference" table (Vref min/typ/max, page, temperature range, FB/ADJ current with its sign); new templates for `docs/rails-expect.json` (written from `docs/parts/` and the requirements, never from the schematic; kinds feedback / adjust3 / threshold) and `hardware/waivers.txt` (fingerprint, anchor, rev, justification; written by the designer). Why: pcb-audit's `check_rails.py` recomputes every output from the netlist with its tolerance chain and needs an expectation it cannot confirm by copying.
+- `references/checklists.md`: deep-read item for the reference voltage; the sign convention (FB current positive into the pin); pre-layout item for `rails-expect.json` and the worst case inside the window; audit response: `decided` script findings go to `waivers.txt`; handover: nothing changed between the audited commit and the tag (`diff_revisions.py --expect-no-changes-in`).
+- `SKILL.md`: gate 3 produces `docs/rails-expect.json`; waivers in the audit answer; project structure lists both files. Description unchanged (909 characters). 230 → 235 lines.
+
 ## 0.7.2 — 2026-10-19
 Corrective, from an external audit of the deployed skill: two checks that never fired, and doc fixes.
 - `assets/jlcpcb-4layer.kicad_dru`: rule "inner layer tracks (justify)" is now `(severity warning)` + `(constraint disallow track)` on In1.Cu/In2.Cu. Why: it was `track_width (min 0.2mm)`, so any inner track of 0.2 mm or wider passed silently although the comment promised every one would be flagged; each inner track now raises `items_not_allowed` and passes `drc_gate.py` only with its own justified allowlist line. The redundant `A.Type == 'Track'` term is dropped so arcs are caught as well.

@@ -1,6 +1,6 @@
 # Scripts
 
-Twelve scripts, all shipped with the skill. Python 3 standard library
+Thirteen scripts, all shipped with the skill. Python 3 standard library
 and bash; `sexpr.py` is the shared S-expression module; only
 `sync_models.py` needs KiCad's bundled Python (`pcbnew`). Every Python
 script that checks something carries a `--self-test` with a planted
@@ -15,6 +15,7 @@ as working directory or argument.
 | `preflight.sh` | step 0 | Is kicad-cli found, is the JLC parts API reachable, which optional tools exist; prints the manual fallback for each missing one. |
 | `kicad_env.sh` | always | `source` it: sets `KICAD_CLI` and `KICAD_PYTHON` (macOS bundle path included). |
 | `jlc_search.py "<kw or Cxxxx>"` | gates 2–3 | JLC parts API: LCSC code, Basic/Preferred/Extended, assembly type, stock, price; `--economic`, `--basic`, `--json`, `--datasheet DIR` downloads the PDF. Fails loudly with the manual procedure when the API is unreachable. |
+| `bom_cost.py <net> [--pcb <board>] [--qty N] [--live] [--markdown <out>]` | gates 4 and 7 | Cost gate: JLC lines and placements per category, standard-only lines, Economic vs Standard assembly fees for the order (published JLC fees with their date), findings (standard-only, Extended passive, no LCSC or category, stale category) and suggestions that save a line (one package per value, near resistor values, one decoupling value, single-placement Extended); dividers and sense resistors are not merged. `--markdown` writes the README counts. Source of pcb-audit's copy. |
 | `pdf_grep.sh <pdf> <regex>` | gate 3 | Page numbers and matching lines for citations in `docs/parts/`. Needs poppler (`pdftotext`, `pdfinfo`). |
 | `build_lib.py [project]` | gate 5 | Builds `lib/<name>.kicad_sym`, `.pretty`, `3d/` and the lib tables from `lib/manifest.json` (format in the header); renames need a datasheet "checked" note; `lib/lib_patches.py` hook for project edits. |
 | `fp_silk.py lib / check / board <pcb>` | gates 5–6 | Applies the footprint silk convention to the library, lints silk-to-pad clearance, syncs graphics into a placed board; kinds inferred, overrides in `lib/silk-kinds.json`. |

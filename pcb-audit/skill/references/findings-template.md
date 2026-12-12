@@ -2,10 +2,17 @@
 
 One file per audited gate and day: `docs/audits/gate<N>-<YYYY-MM-DD>.md`
 in the project (a second audit on the same day appends `-2`). An audit of
-several gates at once (the pre-tag audit) writes one file per gate, or one
-file with one section per gate, each with its own verdict. The auditor
-writes the report and does not edit the design; the designer answers in
-the response table at the bottom.
+several gates at once (the pre-tag audit) writes one file per gate, each
+with its own verdict. The auditor writes the report and does not edit the
+design; the designer answers in the response table at the bottom.
+
+**The report gate.** `scripts/check_report_sections.py <report>` must exit
+0 before the verdict is given: it reads the skeleton below, so headings
+are kept exactly as written (not renamed, merged or translated), every
+section has content, no placeholder in angle brackets or TODO is left, and
+the verdict line agrees with the findings table. A section with nothing
+to report says so in one line ("None: 12 sign-offs re-measured, all
+hold."); a section that does not apply says `Not applicable: <reason>`.
 
 **Keep it short.** Tables, one line of evidence per finding, a short
 note under the table only where one line cannot carry the premise or the
@@ -29,6 +36,17 @@ name and page, a measured value in mm with the two objects measured
 between (routed copper, not a straight line, for any length), a script
 output line quoted exactly, a live page with the date seen. "Looks wrong"
 is not evidence.
+
+**Script findings** (schema `findings/1`, written with `--findings` and
+collected by `gate_summary.py` in `build/findings/`) carry a fingerprint.
+Put it in the evidence cell as `[fp:D3:bc93509348be]`, or in the checks-run
+line where the item is justified; `check_report_sections.py --findings
+build/findings/*.json --waivers hardware/waivers.txt` reports every open
+blocker, major or minor whose fingerprint the report does not mention. A
+waiver (`hardware/waivers.txt`, written by the designer, never by the
+auditor) is listed under "Decisions reviewed and endorsed" with its
+fingerprint and justification the first time it appears, and re-confirmed
+when its `rev=` is older than this revision.
 
 ```markdown
 # Audit — gate <N> (<gate name>) — <YYYY-MM-DD>
@@ -58,7 +76,7 @@ is not evidence.
 
 | ID | Severity | When | Finding | Evidence | Rule / requirement |
 |---|---|---|---|---|---|
-| A<N>-01 | blocker | before ordering | <what is wrong, one sentence> | <file:line, page, routed mm, script line> | <requirement ID, rule, datasheet section> |
+| A<N>-01 | blocker | before ordering | <what is wrong, one sentence> | <file:line, page, routed mm, script line; [fp:<fingerprint>] for a script finding> | <requirement ID, rule, datasheet section> |
 | A<N>-02 | major | this spin if cheap | … | … | … |
 
 <Only where one line is not enough: premise checked (source and value),
@@ -70,6 +88,8 @@ fix).>
 | Claim (where) | Evidence then | Measured now | Finding |
 |---|---|---|---|
 | <"loop < 5 mm, 2 vias" — review document, CHANGELOG> | <revision, method> | <net_path.py: routed mm, vias> | A<N>-0x |
+
+<Changes since the revision the claims were made on: diff_revisions.py <tag> WORKTREE --markdown; the re-run gates it lists are the ones re-measured here.>
 
 ## Checked and found correct
 
@@ -83,6 +103,7 @@ fix).>
 | Decision | Why it stands |
 |---|---|
 | <architecture or part choice the designer need not revisit> | <one line with the number> |
+| <waiver [fp:<fingerprint>], hardware/waivers.txt line, rev> | <its justification checked against the source> |
 
 ## Checks run
 
@@ -94,12 +115,17 @@ fix).>
 | Board | board_stats.py <pcb> | flags: … |
 | Fab files | check_fab_files.py <gerbers.zip> --board <pcb> --size WxH | OK / misses |
 | Lengths | net_path.py <pcb> --pairs <claims.txt> | <n> pairs, <n> over the claim |
-| Decoupling | check_decoupling.py <net> <pcb> | table below |
+| Decoupling | check_decoupling.py <net> <pcb> --findings build/findings/decoupling.json | table below |
+| Rails | check_rails.py <net> --discover --corrupt | <n> checks, worst case in window; corruption detected; <n> unverified dividers justified |
+| Gate summary | gate_summary.py --gate <N> | PASS / WARN / FAIL / INCOMPLETE; table below |
+| Findings | findings_gate.py build/findings/*.json --waivers hardware/waivers.txt | <n> open, <n> waived, 0 stale |
+| Changes | diff_revisions.py <last audited tag> WORKTREE | re-run gates: <list> |
+| Report gate | check_report_sections.py <this report> --findings build/findings/*.json | OK |
 | Taken as given | <shipped ERC report, date>; <shipped DRC report, date>; <live stock not reachable: project table of date>; <physical check not possible: …> | |
 
-<Paste the check_decoupling.py table and every lint list here; one line
-per listed item: justified (where) or finding ID; distinct justification
-strings / rows.>
+<Paste the gate_summary.py table, the check_decoupling.py and check_rails.py
+tables and every lint list here; one line per listed item: justified
+(where) or finding ID; distinct justification strings / rows.>
 
 ## Premises verified
 
