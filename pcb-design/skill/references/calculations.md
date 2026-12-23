@@ -47,6 +47,9 @@ documents why the design is what it is.
   threshold — "lit" and "dark" are numbers.
 - **Per-resistor power** in the worst *held* state (button pressed,
   fault present), vs. the package rating derated at `calc_ambient`.
+- **Absolute maximum of every pin, in every supply state.** An enable
+  divider met its switching thresholds, passed the reviews and put 6.5 V on
+  a 6 V pin at the normal bus voltage. Table below.
 - **Power-path resistance from the real fills**, including thermal
   reliefs and the last millimetres into the pins; a centreline estimate
   of 2.1 mΩ was 3.4 mΩ when solved on the fill, and the pin thread was
@@ -139,6 +142,19 @@ cell's resistance — and was missed by three audits once.
 light-load point (PFM region), not the headline figure. Add quiescent
 currents of everything permanently on the rail and the divider/FB
 leakage. State the result at nominal and at cell-empty voltage.
+
+**Absolute-maximum table** — one row per IC pin that is not simply on
+its own rail: pin, limit (page), highest and lowest voltage in every
+supply state (each source alone, both, maximum input, start-up, reset of
+the neighbour chip), with resistor tolerance and pin current; margin.
+Where the project has a calculation script, it stops when a limit is
+passed, and is tried once with a value that breaks it.
+
+**Enable clamp on a wide input** — if the EN divider cannot meet the start
+threshold at the lowest supply and the pin maximum at the highest: a small
+Zener from EN to GND, V_Z,max at the divider current below the limit;
+then recompute start and stop thresholds with the Zener's leakage (2 µA
+moved a 4.2 V start threshold by 0.2 V).
 
 **Leakage against µA budgets** — Zener/TVS/ESD leakage at the working
 voltage (a 5.6 V Zener on 3.3 V leaks tens of µA warm), FB-pin leakage

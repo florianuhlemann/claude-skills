@@ -2,7 +2,7 @@
 name: pcb-design
 description: House rules for designing printed circuit boards in KiCad 10 for JLCPCB fabrication and economic assembly — gated workflow (requirements → architecture → datasheet read → schematic → library → layout → production → retrospective), project parameters, 4-layer stackup, via/stitching rules, live LCSC sourcing (category, stock), project-local library, single-source key values, calculations and FMEA, kicad-cli ERC/DRC/export chain, 3D renders. Use this skill whenever the user mentions a PCB, circuit board, schematic, KiCad, JLCPCB, LCSC, footprint, gerber, BOM, stackup, layout, routing, or asks to "design a circuit/board for…", even if only a component, module, or MCU is named and the word "PCB" never appears. Also use it to prepare an existing KiCad project for production or to write a board retrospective. Enclosure/case CAD is out of scope; the skill only collects the board's mechanical constraints.
 metadata:
-  version: "0.9.0"
+  version: "0.10.0"
 ---
 
 # PCB design (KiCad 10 → JLCPCB)
@@ -45,7 +45,7 @@ Every rule refers to these, never to a hard-coded number.
 | Fab | JLCPCB **economic PCBA**. `references/jlcpcb-rules.md`, then verify live on jlcpcb.com; never state a category or fee from memory, record the date. |
 | Layers | 4L SIG/GND/GND/SIG on JLC's standard stack, power as pours on outer layers. 2L boards follow the 2-layer checklist. |
 | Vias | 0.3 mm hole / 0.6 mm pad default; minimum 0.3 / 0.45; never below 0.3 mm hole. |
-| GND stitching | ~10 mm grid; ~5 mm or λ/20 around RF and along edges; a GND via at every decoupling cap. |
+| GND stitching | 4L ~10 mm grid; 2L 2.54 mm grid wherever both sides are GND, also under part bodies; ~5 mm or λ/20 around RF and along edges; a GND via at every decoupling cap. The grid goes in last and comes out first before any change. |
 | Length matching | Only differential pairs (USB ±0.15 mm) and buses above ~10 MHz or edge < 5 ns (±0.5 mm). Record what was matched and why. |
 | Impedance | USB 90 Ω, RF 50 Ω from JLC's calculator for the actual stack; into net classes and design notes. |
 | Power paths | Own net class per segment, wide or poured everywhere, necked only at fine-pitch pads. Resistance budget per path (mΩ vs. the source's own resistance) computed from the real fills, including pin fan-out and thermal reliefs. |
@@ -53,7 +53,7 @@ Every rule refers to these, never to a hard-coded number.
 | Temperature | Battery charging within the cell window. Every thermal figure names its copper condition (layers, weight, area) and is recomputed for this board. |
 | Silkscreen | Name, revision, date; connector names and pin 1; polarity; controls and test points labelled **by function**; no refdes; text ≥ 1.0 mm. |
 | Documentation | Written as you go. `docs/key-values.md` is the single source for every number used in more than one place. Undocumented = not done. |
-| Git | `main` + tags from day one (`rev0.1`… at production gates, `v1.0` at release); commit at every gate. |
+| Git | `main` + tags from day one (`rev0.1`… at production gates, `v1.0` at release); commit at every gate. The working tree shows the current revision only; earlier ones live in tags and `CHANGELOG.md`. |
 
 ## Workflow — stop at every ⏸, present, hand to the audit, wait
 
@@ -80,7 +80,8 @@ reason in `hardware/waivers.txt`.
    (`jlc_search.py --datasheet`, `pdf_grep.sh` for page refs). One
    `docs/parts/<mpn>.md` per active IC from a **deep read** of the
    fitted vendor's datasheet (constraint types in the checklists). Fill
-   `docs/calculations.md` with power budget, start `docs/key-values.md`
+   `docs/calculations.md` with power budget and the **absolute-maximum
+   table** (every IC pin, every supply state), start `docs/key-values.md`
    and the firmware-notes section of design-notes; `docs/rails-expect.json`
    with every regulator's Vref (page) and output window, from
    `docs/parts/` and the requirements, never from the schematic.
@@ -98,17 +99,21 @@ reason in `hardware/waivers.txt`.
    (+ FMEA).*
 5. **Library & 3D** — project library only (`lib/`, built by
    `build_lib.py` from `lib/manifest.json`), footprints checked against
-   the land pattern, silk convention applied and linted with
+   the land pattern (KiCad's own too, slots included), silk convention applied and linted with
    `fp_silk.py`, real 3D models for anything with a height or a mating
    part; hand-fitted and mating parts **measured in hand** (hole =
    largest lead + 0.2–0.25 mm at JLC's −0.08 mm plating tolerance).
    ⏸ *audit gate 5, only for hand-made footprints, placeholders or
    model/datasheet disagreements.*
 6. **Layout** — outline and holes from the mechanical inputs, placement
-   by block, **placement review before any routing** (F.Fab + ratsnest:
+   **by block**: each functional block placed and routed as a unit
+   against its datasheet's layout section, then the blocks arranged as
+   rigid units and MCU pins swapped within written rules
+   (`references/kicad-generation.md`); **placement review before any routing** (F.Fab + ratsnest:
    two-pin parts in line with their connections, passive rows in one
    orientation). Then pours and current-path classes, RF/high-speed,
-   the rest; autorouting only for non-critical nets afterwards. DRC with
+   the rest; autorouting only for non-critical nets afterwards. No routed
+   candidate is recommended before it passed every check, not only DRC. DRC with
    `assets/jlcpcb-4layer.kicad_dru`, zero errors, warnings justified in
    `hardware/drc-allowlist.txt` (`drc_gate.py`). ⏸ *audit gate 6:
    renders, DRC, allowlist, resistance budget, skew table.*
@@ -118,7 +123,8 @@ reason in `hardware/waivers.txt`.
    date in title blocks and silk (silk revision = tag); changelog.
    ⏸ *audit gate 7 of the release candidate **before** the first order
    tag*, then tag. Stock, category and assembly type re-checked **on
-   order day**, CPL rotations in JLC's preview.
+   order day**; the owner checks rotation and position of every part in
+   JLC's preview (order-day list in the checklists).
 8. **Audits & retrospective** — every audit, external ones included,
    answered ID by ID as above. After release: `docs/retrospective.md`,
    lessons appended to `references/lessons-learned.md`, proposed skill
@@ -173,7 +179,8 @@ reason in `hardware/waivers.txt`.
   symbols per rail, PWR_FLAG on passively fed `power_in` pins, Kelvin
   points as net ties, a note per IC, test points on every rail and key
   signal, debug header, title block. Small-package MCUs: check bonded
-  pins against the alternate-function table.
+  pins against the alternate-function table. Differential pairs end in
+  `P`/`N` (`USB_DP`/`USB_DN`), or KiCad does not see the pair.
 - **Decoupling:** every cap sharing a net with an IC supply pin carries
   the symbol field `Decouples` = `<ref>:<pin number>` (`U1:12,U1:34`;
   pin numbers, never names) or `Decouples=bulk` — the ratsnest cannot
@@ -184,8 +191,13 @@ reason in `hardware/waivers.txt`.
 - **Pad exits:** two-pin parts leave outward ≤ 45° off the pad axis; IC
   and connector pins exit along the long axis and turn only outside the
   pad, GND included; no bend inside a pad; round pads through the centre.
+  Leaving inward under a leaded IC is allowed; on 2L it cuts the ground there.
 - **Track geometry:** 45° grid, no acute corners or 45° T-branches
-  outside pads, no zero-length or duplicate segments.
+  outside pads, no zero-length or duplicate segments, no pad pair joined
+  twice. Pad-exit and geometry rules judge the result; they are not
+  constraints for the router (width, clearance, layers and via cost are).
+- **GND pours** take the place of GND tracks: GND is not autorouted, and
+  an island gets a via before KiCad may remove it.
 - Every signal over continuous GND, inner GND unbroken, RF short and
   fenced. Body-to-edge ≥ 2.5 mm; JLC adds rails under ~70 × 70 mm. No
   wave soldering next to SMT standoffs. Nothing on silk over pads or

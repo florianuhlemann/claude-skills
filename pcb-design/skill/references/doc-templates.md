@@ -78,8 +78,9 @@ Mask: green · Silk: white · Finish: HASL-LF (or ENIG, reason) · Qty: 2
 Assembly: economic · side(s): … · parts: … basic / … preferred / … extended · standard-only: 0 (see design-notes)
 <counts table from bom_cost.py <net> --pcb <board> --qty <n> --markdown: lines, placements, mix, fees with their date>
 Files: gerbers.zip, bom.csv, cpl.csv, assembly.pdf, board.step, erc.rpt, drc.rpt
-Order notes: <anything typed into the order form>
-Preview checked: rotations OK for packages …
+Order remark (paste into the form): <parts over the edge and by how much; pin 1 of parts JLC's preview does not show>
+Preview: look first at <parts with unconfirmed rotation or without a rule>; expected orientation: <connector X opens left, …>
+Preview checked: <date>, rotations OK for packages …
 Git tag: rev<X>
 ```
 

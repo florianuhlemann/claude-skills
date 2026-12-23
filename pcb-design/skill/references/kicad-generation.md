@@ -57,9 +57,61 @@ Never assume the system `python3` can `import pcbnew`.
   before running DRC.
 - `Duplicate()` signature changed (needs `addToParentGroup`). Check
   signatures against the running version, not the docs you remember.
+- **GND islands: via first, removal last.** With island removal on, the
+  fill is gone before a script can look at it. Fill with removal set to
+  "never", put a GND via into every island that has room for one (default
+  size, then 0.45 mm), restore the setting, refill. On one 2L board this
+  kept 62 of 89 mm². What remains has no room and is harmless.
+- **The grid is the last step**: every change starts by removing the grid
+  vias and ends by placing them again, skipping points near pads, tracks,
+  holes and silk. A keep-out for tracks does not have to keep vias out.
+- Compare the board before and after each scripted step (parts, tracks,
+  vias, pads): the list must hold the intended change and nothing else.
 - Pre-route critical loops by script (boost/buck loop, Kelvin
   connections), place GND fan-out vias and stitching by script, then
   let the autorouter handle the remainder.
+
+## Block-first layout
+
+Optimising placement and routing of a whole board together went nowhere
+in many rounds; small groups solved completely did.
+
+1. **Find the blocks**: parts bound by short, critical connections
+   (converter with its loop, connector with ESD and termination, MCU with
+   its decoupling, one driver stage). A part belongs to the pin it
+   protects or feeds, not to the net it happens to share.
+2. **Rules from the datasheet's layout section**, as distances from pad
+   to pad with a target and the page, before anything is placed.
+3. **Place and route together.** A variant is scored on its routed
+   copper, not on straight lines; vary order and rotation of the parts,
+   not only positions. A block laid out by the owner is taken as it is,
+   parts and tracks, from the owner's file.
+4. **Arrange the blocks** as rigid units, in 90° steps and mirrored for
+   repeated channels, around the fixed parts (connectors, holes, antenna).
+5. **Swap MCU pins** where it removes crossings, within written rules
+   (function, 5 V tolerance, interrupts, boot/strap/debug pins fixed);
+   re-check from the exported netlist, update documents and firmware notes.
+6. Route between the blocks; block copper is locked.
+
+After two or three rounds without progress change the approach (blocks,
+pins, placement), not the weights.
+
+## Autorouting: input and judgement
+
+- **Few rules.** Width, clearance, layers and via cost. Strict exit
+  angles, minimum lengths and forbidden areas left 11 connections open on
+  a placement that routed completely without them; hooks and detours are
+  found by checks afterwards.
+- **The KiCad project is the only source of rules**: net classes, board
+  minimums (hole clearance too) and `.kicad_dru`; a rule the adapter
+  cannot read is reported, not skipped. Preferences KiCad does not know go
+  into one file beside the project.
+- **GND is not routed**: pours, a via at each GND pad that needs one, the
+  grid. Tracks in the plane layer cost extra.
+- **Another net order gives another board, not a better one** (16 orders:
+  length within ±0.5 %). Placement and cost weights matter more.
+- **Score** open pads, DRC, length, vias, slots in the plane, and as hard
+  conditions decoupling without a via and power paths without small vias.
 
 ## Autorouting (Freerouting)
 

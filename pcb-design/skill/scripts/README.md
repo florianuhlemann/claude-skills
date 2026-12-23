@@ -23,8 +23,8 @@ as working directory or argument.
 | `sexpr.py` | — | Shared S-expression parse/dump used by the scripts above. |
 | `drc_gate.py drc.json allowlist` | gates 6–7 | Errors, unconnected items and parity always fail; a warning passes only with an exact allowlist line carrying a justification; stale lines fail. Needed because kicad-cli 10 ignores the project's DRC exclusions. Copy; the source lives in pcb-audit. |
 | `lint_stale_values.py <project>` | before every tag | "Previous values" from `docs/key-values.md` must not survive anywhere (CHANGELOG, retrospective, `docs/history/` exempt). Copy; the source lives in pcb-audit. |
-| `fix_cpl_rotation.py` | gate 7 | KiCad position CSV → JLC CPL: rotation table, THT placement at the pad centroid (`--pcb`), BOM filter with designator ranges expanded (`--bom`). Called by the export chain. |
-| `export_production.sh <project> <rev>` | gate 7 | Tag check, optional `scripts/regenerate.sh` hook, stale-value lint, revision check (title block / silk carry `rev <rev>` or `v<rev>`; a bare number does not count), ERC, DRC gated by the allowlist, gerbers (copper layers read from the board) and drills on one origin (drill/place origin; warns when the board sets none), BOM split JLC / hand-fit, CPL, PDFs, STEP, renders. |
+| `fix_cpl_rotation.py` | gate 7 | KiCad position CSV → JLC CPL: rotation table, placement at the pad centre (`--pcb`; a hand-set centre per footprint in the table), BOM filter with designator ranges expanded (`--bom`); names the parts whose rotation no JLC preview has confirmed. Called by the export chain. |
+| `export_production.sh <project> <rev>` | gate 7 | Tag check, optional `scripts/regenerate.sh` hook, stale-value lint, revision check (title block / silk carry `rev <rev>` or `v<rev>`; a bare number does not count), ERC, DRC gated by the allowlist, gerbers (copper layers read from the board) and drills on one origin (drill/place origin; warns when the board sets none), BOM split JLC / hand-fit with one row per part number, CPL, PDFs, STEP, renders. |
 
 ## Not shipped
 

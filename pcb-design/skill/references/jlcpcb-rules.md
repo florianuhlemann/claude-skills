@@ -101,6 +101,20 @@ order preview**, add fixes to the project table and, if general, back
 to the skill. THT parts are in the CPL too (position export must not
 use `--smd-only`).
 
+- **An offset is a guess until a preview confirmed it.** On one board the
+  unconfirmed community offsets turned 15 of 100 parts wrongly, diodes and
+  LEDs by 180°. The offset belongs to JLC's model of the part number, so
+  another vendor in the same package can differ. The script lists parts
+  with unconfirmed offsets.
+- **JLC places by the centre of the pads**, KiCad exports the footprint
+  anchor: a DPAK sat 0.84 mm off. Hence `--centroid all`; a part that is
+  still off gets `centre_x_mm`/`centre_y_mm` in the table.
+- **One BOM row per part number.** JLC warns when the same LCSC number
+  stands in two rows; the export chain merges them.
+- **Parts over the edge** (sockets, antennas): JLC adds rails or a frame
+  and needs gaps there. No JLC rule for overhanging THT parts was found
+  (2026-12): say it in the order remark.
+
 ## Gerber / drill export settings JLC accepts
 
 - RS-274X, no X2 attributes, no netlist attributes, subtract mask from

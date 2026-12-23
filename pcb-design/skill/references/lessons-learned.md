@@ -95,6 +95,36 @@ nudging; outputs-up-to-date hook; audit before the first order tag;
 claims pass; designator ranges fixed with a self-test; layer list from
 the board; hand-fit BOM split; README hero render.
 
+## Board 3 (2026-12-14/23, three revisions before the first order)
+
+2L 1 oz, 100 parts: radio module plus a small MCU for the bus timing,
+wide-input buck, two identical bus channels with overhanging panel
+sockets, USB-C. Generated from scripts, block-first layout, own
+autorouter. Written after the design; no board had been built yet.
+
+**What worked:** real-time limits checked before the architecture was
+fixed; everything reproducible, so late changes took minutes and a board
+comparison proved that nothing else moved; an independent audit before
+the order (one blocker, passed by the earlier gate audit); the owner's
+two hand-laid blocks, which showed that small groups placed and routed
+together beat the whole-board optimiser.
+
+**What cost the time:** many optimiser rounds on the whole board that
+only changed weights; strict router rules; a misread footprint dimension
+that forced a new placement; building routing tools for one board.
+
+**What the checks missed and people saw:** hooks at pads, two tracks
+between one pad pair, a long detour, removed copper, 15 wrong rotations,
+a part off centre, short slots, a part number in two BOM rows.
+
+**Resulting skill changes (v0.10.0):** absolute-maximum table; level of
+boot and strap pins during a neighbour's reset; block-first layout; few
+router rules; list of what DRC does not see; islands get vias before
+removal, 2.54 mm grid on 2L; reference face and second source for
+hand-made footprints, stock footprints checked too; overhang limited by
+pads; order-day list; unconfirmed rotations named, placement by pad
+centre, one BOM row per part number, export on 2L boards.
+
 ## The stories behind the rules
 
 Each line is the incident that produced a rule in `SKILL.md`; the rule
@@ -158,3 +188,30 @@ itself is stated there in one sentence.
   revisions after a re-route had tripled it. The audit re-measures on
   the revision in front of it; a `gated` answer names what is measured,
   where, and the limit.
+- **Absolute-maximum table** — the enable divider of a wide-input buck
+  met its start and stop thresholds and passed the earlier reviews; at the
+  normal bus voltage the pin sat at 6.5 V, its maximum is 6 V. No divider
+  ratio served both the lowest and the highest supply; a Zener did.
+- **Boot pins during a neighbour's reset** — one chip's default pull-up
+  held the other's boot pin at 0.59 V against a limit of 0.68 V until
+  firmware ran; typical values only, so not safe.
+- **Reference face of a dimension chain** — a socket's outline was drawn
+  1.7 mm off, and the placeholder 3D model made from the same reading
+  confirmed it; the manufacturer's model did not.
+- **Overhang is limited by pads** — the bodies of the panel sockets left
+  room for more, but the pads of their front tabs stopped it at 0.8 mm.
+- **Every check before a recommendation** — a routed board was recommended
+  on DRC, length and via count; three decoupling caps hung on vias only.
+  The best-scored one of the next batch fed 2 A through single 0.3 mm vias.
+- **Block-first layout** — see board 3; whole-board rounds ended free of
+  DRC errors but with poor paths, and more rounds did not improve them.
+- **Few router rules** — strict exits left 11 connections open on a
+  placement that a router with default rules completed.
+- **Vias before island removal** — the stitching script searched for
+  islands after KiCad had deleted them, and 89 mm² of pour was missing.
+- **Rotation offsets are guesses until confirmed** — 15 of 100 parts were
+  turned wrongly by unconfirmed table entries.
+- **Placement by pad centre** — a DPAK sat 0.84 mm off in the preview.
+- **`export_production.sh` on 2L boards** — the search for inner layers
+  found nothing and ended the script under `pipefail`, although 2L boards
+  were a supported case: a script is run once on every board type it claims.

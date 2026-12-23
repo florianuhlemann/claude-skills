@@ -43,7 +43,8 @@ EC-table footnotes. Tick each type as "applies / value / checked":
 - pass-through / back-feed / reverse-current conditions (Vin > Vout + x)
 - burn-out / open-detect current sources vs. external filters and gain
 - reference and internal pull-up/-down behaviour that the design forbids
-- ESD, latch-up, absolute-max on every pin that leaves the board
+- **absolute maximum of every pin**, internal ones too (EN, FB, BOOT, PG, strap pins), against its voltage in every supply state: into the absolute-maximum table (`calculations.md`)
+- ESD and latch-up on every pin that leaves the board
 - soldering process notes (wave vs. reflow, SMT standoffs/nuts)
 - module datasheets: operating ranges mislabeled as absolute max → cross-check with the controller IC
 - MCU: bonded/shared pins in small packages vs. alternate-function table; strapping/boot pins
@@ -59,6 +60,7 @@ Power
 - [ ] Every cap sharing a net with an IC supply pin carries `Decouples` = `<ref>:<pin number>` (several comma-separated, `U1:12,U1:34`; pin numbers, never names) or `Decouples=bulk`; the ratsnest cannot show the assignment, the field does.
 - [ ] Regulator stability caps per datasheet; dissipation at Vin max, Iout max, `calc_ambient`.
 - [ ] `docs/rails-expect.json`: one check per regulator output and threshold divider, Vref and window from `docs/parts/` and the requirements (never from the schematic); the worst case over resistor tolerance, Vref range and FB current stays inside the window (pcb-audit's `check_rails.py` recomputes it from the netlist).
+- [ ] Absolute-maximum table complete. **EN/UVLO divider on a wide input:** a divider that starts at the lowest supply can exceed the EN maximum at the highest; if no ratio does both, clamp EN with a Zener and recompute the thresholds with its leakage.
 - [ ] Input protection: reverse polarity, overvoltage, fuse. **Sub-1.5 V inputs:** no LCSC P-FET is specified for R_DS(on) below −1.5 V — use a low-side N-FET with the gate from a diode-OR of VBAT and the boosted rail, plus a Schottky bypass for start-up. A keyed holder is not reverse-polarity protection.
 - [ ] Low-quiescent battery devices: rail currents converted to **cell current** (V_out/V_in/η); FB-pin leakage vs. divider impedance; PFM reference offset (~+3 %); quiescent current of everything permanently on the rail; Zener/TVS leakage at the working voltage.
 - [ ] Supply window of every part (incl. display/UI modules) inside the rail's **actual** min…max over temperature.
@@ -66,6 +68,7 @@ Power
 
 MCU / digital
 - [ ] Boot/reset handling; debug header; unused pins; crystal load caps; I²C pull-ups once per bus; level shifting; ESD on every external signal.
+- [ ] Boot, strap, reset and enable pins driven by another chip: level worked out for that chip's reset state (its default pull-ups, min/typ/max) against V_IL/V_IH, before any firmware runs.
 - [ ] Wake sources match the chosen low-power mode; bonded pins checked.
 
 Measurement / precision front end
@@ -98,11 +101,14 @@ Cost (`bom_cost.py build/net.kicad_net`, before layout)
 - [ ] Return paths checked where the ground is not a plane (mesh/solver or at least a drawn current path per high-current loop); no slotting of the ground under signals.
 - [ ] SW-node-to-sensitive-net distances measured and listed at the layout gate.
 - [ ] Thermal numbers recomputed for 2L copper (no JEDEC 4L R_θJA); hot parts get the copper area the calculation demands.
+- [ ] GND stitching on a 2.54 mm grid wherever both sides are GND, under modules and connectors too (tented vias); placed last, removed before a change, placed again.
+- [ ] Track keep-out under an IC body only with a reason: inward fan-out frees room outside and costs ground under the chip; compare before forbidding it.
 - [ ] Via keep-outs under every silk label and marker before routing; via nudging preferred over label moves.
 
 ## Footprint validation (phase 5, per footprint in `lib/`)
 
-- [ ] Pads: size, pitch, courtyard against the datasheet land pattern; source noted in the footprint description.
+- [ ] Pads: size, pitch, courtyard against the datasheet land pattern; source noted in the footprint description. Stock KiCad footprints are checked against the drawing of the **fitted** part too, slot lengths included.
+- [ ] Hand-made footprint: the **reference face of every dimension chain** is named, and the result is checked against a second source that does not come from the same reading (manufacturer model, photo, part in hand). A placeholder model drawn from the footprint proves nothing.
 - [ ] Pin-1 silk **triangle pointing at pad 1**, on its axis just beyond the outer end, tip ≥ 0.2 mm from copper/mask, not under the body; connectors: beyond the row end.
 - [ ] Silk outline only on pad-free sides, 0.15 mm, ≥ 0.2 mm from pads; no rectangle around the body touching pad corners; a shared line between neighbours is allowed and documented.
 - [ ] Test points, net ties, fiducials: "exclude from BOM" and "exclude from position files" set.
@@ -115,6 +121,8 @@ Cost (`bom_cost.py build/net.kicad_net`, before layout)
 
 - [ ] Outline, holes, cut-outs, edge-facing ports from the mechanical inputs — nothing "provisional".
 - [ ] Body-to-edge ≥ 2.5 mm; rails expected under ~70 × 70 mm.
+- [ ] Parts meant to overhang the edge (panel sockets, antennas): the limit is copper and holes to edge at the pads nearest the edge, not the body; overhang written into the order remark.
+- [ ] Blocks: each one checked against its datasheet's layout section with **distances from pad to pad** (which part and pad, to which, now, target), then moved only as a unit.
 - [ ] Placement review done before routing (F.Fab + ratsnest): two-pin parts in line with their connections, no avoidable crossings; dense areas planned on a courtyard map, not slot by slot; no hand route splits a net's cluster.
 - [ ] Silk markers counted per footprint before and after any silk clean-up (pin-1 triangles, polarity bars) — a clean-up once deleted markers and left bars that read as polarity.
 - [ ] Short loops for switching regulators; each cap at the pin its `Decouples` field names, power pad toward the pin, copper pin → cap pad → via/plane (never pin → via with the cap on the plane), GND via at the cap; **distance and pin → cap → via path are verified by pcb-audit's `check_decoupling.py`**, not ticked.
@@ -125,7 +133,9 @@ Cost (`bom_cost.py build/net.kicad_net`, before layout)
 - [ ] **Power paths:** own net class per segment; pours/wide traces everywhere, necks only at fine-pitch pads; resistance budget per path (`calculations.md`) met.
 - [ ] Continuous GND under every signal; inner GND unbroken (any track on In1/In2 is a DRC warning, `items_not_allowed`, and needs its own allowlist line with the reason); RF fenced, 50 Ω.
 - [ ] Matched groups only above the frequency threshold; skew recorded.
-- [ ] GND stitching grid per conventions.
+- [ ] GND stitching grid per conventions; every pour island has a via or is too small for one, area of removed copper noted.
+- [ ] **What DRC does not see**, checked on every candidate before it is recommended: decoupling cap reaches its pin on copper without a via · power path through single small vias (~1 A per 0.3 mm via) · track much longer than the direct way · two tracks between the same two pads · length of tracks and slots in the plane layer.
+- [ ] Review pictures for the owner: one copper layer plus outline each, nothing else on it, once with and once without filled pours; bottom seen from below.
 - [ ] Vias within conventions; thermal vias under hot parts.
 - [ ] Silkscreen: name/rev/date, connector labels, pin 1, polarity, user controls, **test points by function**, text ≥ 1.0 mm, nothing over pads.
 - [ ] Real 3D models everywhere; placeholders listed and resolved before the production tag.
@@ -145,6 +155,14 @@ Cost (`bom_cost.py build/net.kicad_net`, before layout)
 - [ ] Hand-assembled parts (if any) with their plan and cost in README.
 - [ ] `production/README.md` (isometric render at the top, release link, what it does), `bom_handfit.csv` with the hand-assembly plan, `CHANGELOG.md`, revision/date in **all** title blocks and silk, firmware notes current, STEP exported for the case owner, git tag on `main`.
 - [ ] Order-day re-check scheduled: stock, category, DFM, preview.
+
+## Order day (owner, in JLC's order form)
+
+- [ ] Upload the three files of one export (`gerbers.zip`, `bom.csv`, `cpl.csv`); after any re-export say which of them changed.
+- [ ] Preview, part by part: the ones `fix_cpl_rotation.py` listed as not confirmed or without a rule first; pin 1 on every IC (some packages also fit turned by 180°), polarity bars, openings of connectors toward the edge, part centred on its pads.
+- [ ] Corrections go into `rotation-corrections.csv` (offset, `confirmed` with the date, centre if needed) and a new export, **never** by hand in the preview: moved by hand and corrected in the file counts twice.
+- [ ] Parts without a model in the preview: "Confirm Parts Placement" where offered, and pin 1 described in the order remark.
+- [ ] Order remark from `production/README.md` pasted (overhang, pin 1 of unshown parts, what must not be changed).
 
 ## Audit response (after every audit, gate or external)
 
