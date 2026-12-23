@@ -1,7 +1,7 @@
 footprint_regex,rotation_offset_deg,confirmed,note
 ^WSON-6.*DRV,0,JLC preview 2026-10-16,TPS61099 DRV; generic DFN rule below would give 270
 ^SOT-23-5,180,,community default; verify in JLC preview
-^SOT-23-6,180,,
+^SOT-23-6,270,JLC preview 2026-12-23,SRV05-4 (C7420376); 180 was 90 deg short; check pin 1: the pads also fit turned by 180
 ^SOT-23,180,,
 ^SOT-223,180,,
 ^SOT-353,180,,
@@ -18,15 +18,18 @@ footprint_regex,rotation_offset_deg,confirmed,note
 ^TQFP-,270,,
 ^VQFN-,270,,
 ^WQFN-,270,,
-^D_SOD-123,180,,
-^D_SOD-323,180,,
-^D_SMA,180,,
-^D_SMB,180,,
+^D_SOD-123,0,JLC preview 2026-12-23,180 was flipped
+^D_SOD-323,0,JLC preview 2026-12-23,180 was flipped
+^D_SMF,0,JLC preview 2026-12-23,180 was flipped
+^D_SMA,180,,every other diode package turned out to be 0; check polarity
+^D_SMB,180,,every other diode package turned out to be 0; check polarity
+^TO-252-2,0,JLC preview 2026-12-23,180 was flipped
 ^CP_EIA-,180,,
 ^CP_Elec_,180,,
 ^R_Array_Convex,90,,
 ^R_Array_Concave,90,,
-^USB_C_Receptacle_HRO,180,,
+^USB_C_Receptacle_HRO,0,JLC preview 2026-12-23,180 was flipped
 ^PinHeader_1x02.*Vertical,90,JLC preview 2026-10-16,
 ^Hirose_DF13.*Vertical,180,JLC preview 2026-10-16,
-^LED_0603,180,,check polarity against JLC preview — LED conventions vary by vendor
+^LED_0603,0,JLC preview 2026-12-23,KT-0603R and NCD0603Y2; 180 was flipped; LED conventions vary by vendor
+^LED_0805,0,JLC preview 2026-12-23,KT-0805G; LED conventions vary by vendor

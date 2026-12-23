@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Production export chain for the pcb-design skill (KiCad 10 kicad-cli). v0.7.2
+# Production export chain for the pcb-design skill (KiCad 10 kicad-cli). v0.10.0
 #
 # Usage: export_production.sh <project-dir> <rev>
 #   project-dir contains hardware/<name>.kicad_pro|.kicad_sch|.kicad_pcb and
@@ -83,7 +83,8 @@ echo "== Gerbers"
 grep -q '(aux_axis_origin' "$PCB" || echo "WARNING: no drill/place origin set in $PCB — exports use the page origin and the CPL gets negative Y; place it inside the board or at a corner"
 GERB="$OUT/gerbers"; mkdir -p "$GERB"
 # copper layer list from the board itself (2L boards have no In*.Cu)
-INNER="$(grep -oE '"In[0-9]+\.Cu"' "$PCB" | tr -d '"' | sort -t n -k 2 -n -u | paste -sd, -)"
+# the "|| true" matters: under pipefail an empty match would end the script on every 2L board
+INNER="$( (grep -oE '"In[0-9]+\.Cu"' "$PCB" || true) | tr -d '"' | sort -t n -k 2 -n -u | paste -sd, -)"
 LAYERS="F.Cu,${INNER:+$INNER,}B.Cu,F.Paste,B.Paste,F.Silkscreen,B.Silkscreen,F.Mask,B.Mask,Edge.Cuts"
 echo "   layers: $LAYERS"
 kicad-cli pcb export gerbers \
@@ -108,9 +109,30 @@ kicad-cli sch export bom \
   --output "$OUT/bom_all.csv" "$SCH"
 # split: Fit == hand -> bom_handfit.csv (owner solders), rest -> bom.csv (JLC places)
 python3 - "$OUT" <<'PY'
-import csv, sys, pathlib
+import csv, re, sys, pathlib
 out = pathlib.Path(sys.argv[1]); rows = list(csv.DictReader(open(out/"bom_all.csv", newline="", encoding="utf-8")))
 fn = rows[0].keys() if rows else []
+# JLC warns when one part number stands in several rows (same LED or button with two schematic values):
+# one row per LCSC number, footprint and Fit; differing values are listed in the Value cell.
+merged = {}
+for i, r in enumerate(rows):
+    num = (r.get("LCSC Part #") or "").strip()
+    m = merged.setdefault((num, r["Footprint"], r.get("Fit") or "") if num else i, r)
+    if m is r:
+        continue
+    refs = [d.strip() for d in (m["Designator"] + "," + r["Designator"]).split(",") if d.strip()]
+    m["Designator"] = ",".join(sorted(refs, key=lambda d: (re.sub(r"\d", "", d), int(re.sub(r"\D", "", d) or 0))))
+    m["Quantity"] = str(int(m["Quantity"]) + int(r["Quantity"]))
+    if r["Value"] not in m["Value"].split(" / "):
+        m["Value"] += " / " + r["Value"]
+rows = list(merged.values())
+fps = {}
+for r in rows:
+    if (r.get("LCSC Part #") or "").strip():
+        fps.setdefault(r["LCSC Part #"].strip(), set()).add(r["Footprint"])
+for num, f in fps.items():
+    if len(f) > 1:
+        print(f"WARNING: {num} is used with two footprints: {', '.join(sorted(f))}")
 hand = [r for r in rows if (r.get("Fit") or "").strip().lower() == "hand"]
 jlc = [r for r in rows if r not in hand]
 for name, rs in (("bom.csv", jlc), ("bom_handfit.csv", hand)):
@@ -124,11 +146,12 @@ PY
 # release candidate replaces them (before the first order tag).
 
 echo "== Position -> CPL"
-# SMD *and* THT: JLC economic PCBA fits THT parts, so they belong in the CPL.
+# SMD *and* THT: JLC economic PCBA fits THT parts, so they belong in the CPL. JLC places by the centre of the pads,
+# KiCad by the footprint anchor; they differ for SMD parts too (a DPAK by 0.84 mm), hence --centroid all.
 kicad-cli pcb export pos --format csv --units mm --side both \
   --exclude-dnp --use-drill-file-origin --output "$OUT/pos_kicad.csv" "$PCB"
 python3 "$SCRIPTS/fix_cpl_rotation.py" "$OUT/pos_kicad.csv" \
-  "$PROJ/rotation-corrections.csv" "$OUT/cpl.csv" --pcb "$PCB" --centroid tht --bom "$OUT/bom.csv"
+  "$PROJ/rotation-corrections.csv" "$OUT/cpl.csv" --pcb "$PCB" --centroid all --bom "$OUT/bom.csv"
 
 echo "== Assembly drawing (fab layers + ref designators)"
 kicad-cli pcb export pdf --layers "F.Fab,Edge.Cuts" --include-border-title \
