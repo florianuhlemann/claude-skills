@@ -22,7 +22,7 @@ echo "== Check scripts (self-tests: planted failures must be caught)"
 for s in pcb_board.py pcb_nets.py net_path.py board_stats.py check_fab_files.py audit_netlist.py \
          check_decoupling.py check_entry_angles.py check_track_geometry.py drc_gate.py \
          findings.py findings_gate.py check_rails.py diff_revisions.py check_report_sections.py gate_summary.py \
-         bom_cost.py; do
+         bom_cost.py jlc_search.py check_connector.py check_gate_docs.py check_constraints.py; do
   if python3 -I "$SCRIPTS/$s" --self-test >/dev/null 2>&1; then say "$s" "self-test ok"; else say "$s" "SELF-TEST FAILED — run it directly"; ok=0; fi
 done
 

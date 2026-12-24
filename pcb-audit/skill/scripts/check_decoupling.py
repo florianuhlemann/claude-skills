@@ -11,8 +11,14 @@ copper.
 Usage:
   kicad-cli sch export netlist -o build/net.kicad_net hardware/<board>.kicad_sch
   check_decoupling.py build/net.kicad_net [hardware/<board>.kicad_pcb]
-        [--max-dist 2.0] [--gnd-via-dist 1.0] [--cap-refs REGEX] [--gnd-net REGEX]
+        [--max-dist 2.0] [--gnd-via-dist 1.0] [--constraints docs/constraints.csv]
+        [--cap-refs REGEX] [--gnd-net REGEX]
         [--json] [--findings OUT.json] [--waivers FILE ...] [--self-test] [--write-fixtures DIR]
+
+Limits: a register row whose check is "check_decoupling.py --max-dist" (or --gnd-via-dist) gives the
+limit in mm for its object (U1:12, U1, a net, or board for all). Where none fits, the options count; their
+defaults are a starting value for logic with edges around 1 ns and small ceramic caps, not a demand
+of your part. Limits used, nets taken as ground and parts whose symbol marks no supply pin are printed.
 
 Netlist checks (gate 4, board optional):
   D1 major    unassigned cap: a capacitor shares a net with a supply pin
@@ -24,8 +30,10 @@ Netlist checks (gate 4, board optional):
               a datasheet may allow pins to share a cap; justify in the report)
 Board checks (gate 6):
   D4 major    assigned cap pad <-> target pad, edge-to-edge > --max-dist mm
-  D5 blocker  cap feeds the pin through the plane: from the target pad, tracks
-              and arcs on the same net (endpoints or T-joins within 0.01 mm,
+  D5 major    cap feeds the pin through a via or the plane (right for caps on the far side of a dense
+              array when the inductance fits the demand: waive with that number): from the target pad, tracks
+              and arcs on the same net (joined where an end of one lies inside the
+              copper of the other on the same layer; a gap or a graze is no joint;
               other pads of the net pass, zones ignored) never reach the cap's
               pad without passing a via
   D6 major    nearest same-net cap pad to the target pin is not the assigned cap
@@ -116,11 +124,16 @@ def load_board(path):
 # ---------------------------------------------------------------- analysis
 
 
-def analyse(net_path, pcb_path=None, max_dist=2.0, gnd_via_dist=1.0, cap_refs=DEF_CAP, gnd_net=DEF_GND):
+def analyse(net_path, pcb_path=None, max_dist=2.0, gnd_via_dist=1.0, cap_refs=DEF_CAP, gnd_net=DEF_GND, register=None):
+    """register: {"--max-dist": {object: mm}, "--gnd-via-dist": {...}} from the constraint register."""
     comps, nets = load_netlist(net_path)
     is_cap_ref = re.compile(cap_refs)
     is_gnd = re.compile(gnd_net, re.I)
     findings, rows, anchors, supply_nets_ref = [], [], {}, set()
+
+    def limit(option, default, ref, pin, net):
+        given = (register or {}).get(option, {})
+        return next((given[o] for o in (f"{ref}:{pin}", ref, net, short(net), "board") if o in given), default)
 
     def add(check, sev, cap, target, msg):
         findings.append({"check": check, "severity": sev, "cap": cap, "target": target, "message": msg})
@@ -159,6 +172,18 @@ def analyse(net_path, pcb_path=None, max_dist=2.0, gnd_via_dist=1.0, cap_refs=DE
                     supply.add((ref, pin))
     supply_nets = {comps[r]["pins"][p]["net"] for r, p in supply}
     supply_nets_ref |= supply_nets
+
+    nets_gnd = sorted({short(n) for n in nets if is_gnd.search(n)})
+    no_supply = sorted(r for r, c in comps.items() if len(c["pins"]) > 2 and r not in caps
+                       and not any(i["type"] == "power_in" for i in c["pins"].values()))
+    notes = [f"limits: --max-dist {max_dist:g} mm, --gnd-via-dist {gnd_via_dist:g} mm"
+             + "".join(f"; register {k} {o} {v:g} mm" for k, given in (register or {}).items() for o, v in sorted(given.items())),
+             f"taken as ground: {', '.join(nets_gnd) or 'NONE (--gnd-net REGEX)'}"]
+    if no_supply:
+        notes.append(f"no supply pin marked in the symbol, D3 sees only assigned pins: {', '.join(no_supply)}")
+    odd = sorted(r for r in comps if re.match(r"C[A-Z]*\d", r) and r not in caps)
+    if odd:
+        notes.append(f"not taken as capacitors (--cap-refs {cap_refs}): {', '.join(odd)}")
 
     def cap_nets(r):
         return {i["net"] for i in comps[r]["pins"].values()}
@@ -222,9 +247,10 @@ def analyse(net_path, pcb_path=None, max_dist=2.0, gnd_via_dist=1.0, cap_refs=DE
                         d = pad_dist(c, tp)
                         row["edge_mm"] = round(d, 2)
                         row["centre_mm"] = round(math.hypot(c.cx - tp.cx, c.cy - tp.cy), 2)
-                        if d > max_dist + 1e-9:
+                        far = limit("--max-dist", max_dist, tref, tpin, tnet)
+                        if d > far + 1e-9:
                             add("D4", "major", r, f"{tref}:{tpin}", f"{r} pad {c.num} is {d:.2f} mm (edge) from "
-                                f"{tref}.{tpin}, limit {max_dist:g} mm")
+                                f"{tref}.{tpin}, limit {far:g} mm")
                         path = track_path(tp, c, all_pads, segs, vias)
                         row["path"] = path
                         rt = route([tp], [c], all_pads, segs, vias)
@@ -232,7 +258,7 @@ def analyse(net_path, pcb_path=None, max_dist=2.0, gnd_via_dist=1.0, cap_refs=DE
                         if path != "track":
                             how = ("every track route from the pin passes a via first" if path == "via"
                                    else "no track connects pin and cap (zone only or unrouted)")
-                            add("D5", "blocker", r, f"{tref}:{tpin}", f"cap feeds the pin through the plane: {how}")
+                            add("D5", "major", r, f"{tref}:{tpin}", f"cap feeds the pin through the plane: {how}")
                         others = [(pad_dist(p, tp), p.ref) for ref2, ps in fps.items()
                                   if (is_cap_ref.match(ref2) or ref2 in caps) for p in ps if p.net == tp.net]
                         if others:
@@ -247,8 +273,9 @@ def analyse(net_path, pcb_path=None, max_dist=2.0, gnd_via_dist=1.0, cap_refs=DE
                             vd = [max(0.0, poly_point_dist(rp.poly, v[0][0], v[0][1]) - v[1]) for v in vias if v[2] == rp.net]
                             gd = min(vd) if vd else None
                             row["gnd_via_mm"] = None if gd is None else round(gd, 2)
-                            if gd is None or gd > gnd_via_dist + 1e-9:
-                                add("D7", "minor", r, f"{tref}:{tpin}", f"no {short(rp.net)} via within {gnd_via_dist:g} mm "
+                            far = limit("--gnd-via-dist", gnd_via_dist, tref, tpin, tnet)
+                            if gd is None or gd > far + 1e-9:
+                                add("D7", "minor", r, f"{tref}:{tpin}", f"no {short(rp.net)} via within {far:g} mm "
                                     f"of {r} pad {rp.num}" + ("" if gd is None else f" (nearest {gd:.2f} mm)"))
             mine = [f for f in findings if f["cap"] == r and f["target"] == f"{tref}:{tpin}"]
             row["verdict"] = min((f["severity"] for f in mine), key=SEV_ORDER.get) if mine else "ok"
@@ -260,7 +287,7 @@ def analyse(net_path, pcb_path=None, max_dist=2.0, gnd_via_dist=1.0, cap_refs=DE
     findings.sort(key=lambda f: (SEV_ORDER[f["severity"]], f["check"], f["cap"], f["target"]))
     summary = {s: sum(1 for f in findings if f["severity"] == s) for s in SEV_ORDER}
     summary.update({"caps": len(caps), "assigned": len(assign), "bulk": len(bulk), "supply_pins": len(supply),
-                    "board": bool(pcb_path), "no_field_anywhere": not assign and not bulk})
+                    "board": bool(pcb_path), "no_field_anywhere": not assign and not bulk, "notes": notes})
     return rows, findings, summary
 
 
@@ -303,7 +330,7 @@ def fmt(v):
     return "-" if v is None else f"{v:.2f}"
 
 
-def report(rows, findings, summary, max_dist):
+def report(rows, findings, summary):
     if summary["no_field_anywhere"]:
         print("note: no capacitor carries a Decouples field — the assignment cannot be checked; "
               "every cap on a supply net is listed as unassigned (reduced coverage)")
@@ -322,7 +349,8 @@ def report(rows, findings, summary, max_dist):
             who = f["cap"] if f["target"] == "-" else (f["target"] if f["cap"] == "-" else f"{f['cap']} -> {f['target']}")
             print(f"  {f['check']} {f['severity']:<8}{who}: {f['message']}" + ("  (waived)" if f.get("waived") else ""))
     print(f"\n{summary['caps']} caps, {summary['assigned']} assigned, {summary['bulk']} bulk, {summary['supply_pins']} supply pins; "
-          f"blocker {summary['blocker']}, major {summary['major']}, minor {summary['minor']}  (max-dist {max_dist:g} mm)")
+          f"blocker {summary['blocker']}, major {summary['major']}, minor {summary['minor']}")
+    print("".join(f"note: {x}\n" for x in summary["notes"]), end="")
 
 # ---------------------------------------------------------------- self-test fixtures
 
@@ -454,6 +482,16 @@ def self_test():
     assert byc["C1"]["path"] == "track" and byc["C2"]["path"] == "track", rows   # C2: rotated, numbered net, T-join
     assert byc["C1"]["edge_mm"] == 1.2 and byc["C2"]["edge_mm"] == 1.2, rows
     assert byc["C1"]["route_mm"] == 2.0 and byc["C1"]["route_vias"] == 0, rows        # routed copper, not air
+    # D5 follows the copper: C1's track in two pieces, centre lines 0.05 apart (joined), then with a gap / a graze
+    whole = seg((17.5, 10), (19.5, 10), "/VDD")
+    text = open(paths["clean"][1], encoding="utf-8").read()
+    assert whole in text
+    for start, want in (((18.5, 10.05), []), ((18.8, 10), ["C1"]), ((18.74, 10), ["C1"])):
+        cut = os.path.join(tmp, "cut.kicad_pcb")
+        open(cut, "w", encoding="utf-8").write(
+            text.replace(whole, seg((17.5, 10), (18.5, 10), "/VDD") + seg(start, (19.5, 10), "/VDD")))
+        d5 = [x["cap"] for x in analyse(paths["clean"][0], cut)[1] if x["check"] == "D5"]
+        assert d5 == want, (start, d5)
     rows, f, s = analyse(*paths["planted"])
     got = {(x["check"], x["cap"], x["target"]) for x in f}
     sev = {(x["check"], x["cap"], x["target"]): x["severity"] for x in f}
@@ -461,8 +499,16 @@ def self_test():
             ("D6", "C2", "U1:1"), ("D5", "C4", "U2:1"), ("D5", "C5", "U3:1"), ("D7", "C5", "U3:1"), ("D3", "-", "U1:5")]
     for k in need:
         assert k in got, (k, sorted(got))
-    assert sev[("D5", "C4", "U2:1")] == "blocker" and sev[("D7", "C5", "U3:1")] == "minor", sev
+    assert sev[("D5", "C4", "U2:1")] == "major" and sev[("D7", "C5", "U3:1")] == "minor", sev
     assert not any(k[0] == "D3" and k[2] != "U1:5" for k in got), got   # signal pins, GND and covered pins stay out
+    # limits per object from the register; what is not recognised is named
+    tight = analyse(*paths["clean"], register={"--max-dist": {"U1:1": 1.0, "board": 5.0}, "--gnd-via-dist": {"U1": 0.01}})
+    assert {(x["check"], x["target"]) for x in tight[1]} == {("D4", "U1:1"), ("D7", "U1:1"), ("D7", "U1:3")}, tight[1]
+    assert "register --max-dist board 99 mm" in analyse(paths["clean"][0], register={"--max-dist": {"board": 99.0}})[2]["notes"][0]
+    assert "NONE" in analyse(paths["clean"][0], gnd_net="^EARTH$")[2]["notes"][1]
+    odd = os.path.join(tmp, "odd.kicad_net")
+    open(odd, "w", encoding="utf-8").write(open(paths["clean"][0], encoding="utf-8").read().replace("power_in", "passive"))
+    assert "D3 sees only assigned pins: U1" in " ".join(analyse(odd)[2]["notes"]), analyse(odd)[2]      # planted: a symbol without types
     # netlist only (gate 4): D1/D2 still caught, no layout checks
     _, f2, s2 = analyse(paths["planted"][0])
     assert not s2["board"] and {"D1", "D2"} <= {x["check"] for x in f2} and not {"D4", "D5", "D6", "D7"} & {x["check"] for x in f2}
@@ -482,6 +528,7 @@ def self_test():
     assert w[("D3", "U1:5")] and not w[("D2", "U1:4")] and not w[("D1", "-")], w
     shutil.rmtree(tmp, ignore_errors=True)
     print("self-test OK: both fixture pairs pass board <-> netlist parity; clean variant passes (property and fields forms, rotated cap, numbered nets, T-join); "
+          "a track in two overlapping pieces is no D5, a gap or a graze between them is; "
           "planted variant flags unassigned C6, C7 on another net, uncovered U1.5, swapped C1/C2 (distance, plane path, "
           "nearest cap), via-first C4, zone-fed C5 without GND via; schema findings deterministic, a waiver marks D3 "
           "and never the D2 blocker")
@@ -503,7 +550,7 @@ def main(argv):
         if argv[i] in opts and i + 1 < len(argv):
             opts[argv[i]] = argv[i + 1] if argv[i] in ("--cap-refs", "--gnd-net") else float(argv[i + 1])
             i += 2
-        elif argv[i] == "--findings":
+        elif argv[i] in ("--findings", "--constraints"):
             i += 2
         elif argv[i] == "--waivers":
             i += 1
@@ -516,8 +563,17 @@ def main(argv):
     if not pos:
         print(__doc__)
         return 2
+    register = {}
+    if "--constraints" in argv[:-1]:
+        from check_constraints import RegisterError, limits
+        try:
+            path = argv[argv.index("--constraints") + 1]
+            register = {k: limits(path, "check_decoupling.py", k) for k in ("--max-dist", "--gnd-via-dist")}
+        except (RegisterError, OSError) as e:
+            print(f"check_decoupling: {e}", file=sys.stderr)
+            return 2
     rows, findings, summary = analyse(pos[0], pos[1] if len(pos) > 1 else None, opts["--max-dist"],
-                                      opts["--gnd-via-dist"], opts["--cap-refs"], opts["--gnd-net"])
+                                      opts["--gnd-via-dist"], opts["--cap-refs"], opts["--gnd-net"], register)
     pcb = pos[1] if len(pos) > 1 else None
     wpaths = []
     if "--waivers" in argv:
@@ -541,7 +597,7 @@ def main(argv):
         print(json.dumps({"rows": rows, "findings": [{k: v for k, v in f.items() if k in JSON_KEYS} for f in findings],
                           "summary": summary}, indent=1))
     else:
-        report(rows, findings, summary, opts["--max-dist"])
+        report(rows, findings, summary)
     return 1 if any(f["severity"] in ("blocker", "major") and not f.get("waived") for f in findings) else 0
 
 

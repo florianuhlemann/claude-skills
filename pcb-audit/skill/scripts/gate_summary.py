@@ -4,7 +4,7 @@
   python3 scripts/gate_summary.py [--project .] [--gate N] [--strict] [--json OUT] [--markdown]
         [--board hardware/<board>.kicad_pcb] [--netlist build/net.kicad_net] [--fab production/rev<X>]
         [--drc build/drc.json] [--pairs docs/review/pairs.txt] [--findings-dir build/findings]
-        [--timeout 120]
+        [--parts docs/parts.csv] [--qty 2] [--constraints docs/constraints.csv] [--timeout 120]
   python3 scripts/gate_summary.py --self-test
 
 Inputs are found in the pcb-design layout unless given: the one hardware/*.kicad_pcb, the netlist
@@ -16,11 +16,21 @@ written to a temporary netlist (pcb_nets.py --write-net) and used, and parity is
 build/findings/*.json from the scripts that support the shared findings format.
 
 Registry (category, check, gates it applies to; * = required at that gate):
+  docs        documents              1* 2* 3*  check_gate_docs.py: files and sections; provisional rows -> warn; gate 3:
+                                               part entries, results, absolute-maximum table
+  docs        gate_checks            1* 2*     every G<gate>-nn of references/audit-procedure.md answered with
+                                               evidence in the newest docs/audits/gate<N>-<date>.md
+  docs        constraints            2*-8*     check_constraints.py: coverage first, then the rows of
+                                               docs/constraints.csv; without one: warn, once (one finding), and the rest
+                                               counts; the auditor's own register with --constraints
   board       board_stats            4 6* 7*   flags -> warn
-  netlist     parity                 4* 6* 7*  pcb_nets.py --netlist (skipped without an export)
+  netlist     parity                 4* 6* 7*  pcb_nets.py --netlist (skipped without an export; at gate 4 not
+                                               required while there is no board)
   netlist     audit_netlist          4* 6 7    no docs/netlist-expect.json -> warn
   netlist     audit_netlist_corrupt  4* 6 7    --corrupt negative control (needs expectations)
-  netlist     rails                  3 4 6 7   check_rails.py --discover (with docs/rails-expect.json)
+  netlist     rails                  2 3* 4 6 7 check_rails.py --discover (with docs/rails-expect.json); before a
+                                               netlist exists --values; gate 3 without the file: warn
+  docs        connectors             2 4       check_connector.py on docs/interfaces.md -> warn
   decoupling  check_decoupling       4* 6* 7*  minor findings or no Decouples field -> warn
   drc         drc_gate               6* 7*     required at Tier B only (kicad-cli found); Tier A skips
   geometry    entry_angles           6 7       a list -> warn, reviewed item by item
@@ -28,14 +38,20 @@ Registry (category, check, gates it applies to; * = required at that gate):
   lengths     net_path_pairs         6 7       with --pairs
   fab-files   check_fab_files        7*        newest production/rev*/ (gerbers.zip or the folder)
   docs        lint_stale_values      7*        needs docs/key-values.md
+  cost        parts_live             2*        bom_cost.py docs/parts.csv --live --qty N: a part JLC does not have,
+                                               or not enough of -> fail; other findings -> warn; JLC not
+                                               reachable -> skip, so the gate is INCOMPLETE, never green
   cost        bom_cost               4 7       bom_cost.py --strict: a cost finding -> warn
-  findings    findings_gate          3 4 6 7   the findings files written above (+ waivers)
-Without --gate every check runs where its inputs exist and counts as required if it is required
+  findings    findings_gate          2 3 4 6 7 the findings files written above (+ waivers)
+Without --gate every check except documents, gate_checks and parts_live (run --gate 1 and --gate 2) runs where its inputs exist and counts as required if it is required
 at any gate. Each check runs as a subprocess (python3 -I) and its exit code is translated: 0 pass,
 1 fail (or warn for the list lints), 2 or a crash "could not run" (fail, exit code in the
-details), timeout fail. A required check that is skipped makes the result INCOMPLETE.
+details), timeout fail. A required check that is skipped makes the result INCOMPLETE, unless the thing it
+needs is only made at a later gate: of each gate only what exists then is asked for.
 Overall: FAIL if any fail; else INCOMPLETE if a required check was skipped; else WARN if any warn;
-else PASS if any pass; else INCOMPLETE. --strict turns warn into fail. Details of warn/fail
+else PASS if any pass; else INCOMPLETE. Gates 1 and 2 are therefore INCOMPLETE until the report answers
+the manual checks: documents alone are no evidence. Checks that start at a later gate are named under
+"Not applicable yet". --strict turns warn into fail. Details of warn/fail
 checks are cut at 8 lines ("(+N more)").
 Exit 0 PASS or WARN, 1 FAIL or INCOMPLETE, 2 usage or configuration error (duplicate check id).
 Structure and overall status follow kicad-happy's fab_release_gate.py (MIT); the
@@ -53,6 +69,8 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import check_constraints  # noqa: E402
+import check_gate_docs  # noqa: E402
 VERSION = "1.0"
 SHOW = 8
 HEAD = {"PASS": "PASS — gate checks clean", "WARN": "WARN — review the warnings item by item",
@@ -69,7 +87,7 @@ class Spec:
         self.tier_b_only = tier_b_only          # required only when kicad-cli is available
 
     def applies(self, gate):
-        return gate is None or gate in self.gates
+        return gate in self.gates if gate else max(self.gates) > 2     # gates 1 and 2 are asked for by number
 
     def required(self, gate, tier="A"):
         if self.tier_b_only and tier != "B":
@@ -146,8 +164,11 @@ def discover_inputs(project, given):
         ctx["drc"] = p("build", "drc.json")
     for key, rel in (("allowlist", ("hardware", "drc-allowlist.txt")), ("waivers", ("hardware", "waivers.txt")),
                      ("netlist_expect", ("docs", "netlist-expect.json")), ("rails_expect", ("docs", "rails-expect.json")),
-                     ("key_values", ("docs", "key-values.md"))):
+                     ("key_values", ("docs", "key-values.md")), ("interfaces", ("docs", "interfaces.md"))):
         ctx[key] = p(*rel) if os.path.isfile(p(*rel)) else None
+    if not ctx.get("parts"):
+        ctx["parts"] = p("docs", "parts.csv") if os.path.isfile(p("docs", "parts.csv")) else None
+    ctx["constraints"] = ctx.get("constraints") or p("docs", "constraints.csv")
     ctx["findings_dir"] = ctx.get("findings_dir") or p("build", "findings")
     ctx["tier"] = "B" if (shutil.which("kicad-cli") or os.environ.get("KICAD_CLI")) else "A"
     return ctx
@@ -167,6 +188,22 @@ def build_registry():
 
     def add(category, check_id, gates, required_at, fn, tier_b_only=False):
         reg.append(Spec(category, check_id, set(gates), set(required_at), fn, tier_b_only))
+
+    def from_docs(function):
+        def run(ctx):
+            status, message, output = function(ctx["project"], ctx["gate"])
+            return result(status, message, output=output, command="check_gate_docs.py")
+        return run
+    add("docs", "documents", (1, 2, 3), (1, 2, 3), from_docs(check_gate_docs.documents))
+    add("docs", "gate_checks", (1, 2), (1, 2), from_docs(check_gate_docs.answers))
+
+    def constraints(ctx):
+        pro = os.path.splitext(ctx["board"])[0] + ".kicad_pro" if ctx["board"] else None
+        status, message, output = check_constraints.check(ctx["project"], ctx["gate"] or 7, ctx["constraints"], ctx["parts"], ctx["net"], pro)
+        if status == "skip":
+            status, message = "warn", message.replace(ctx["project"] + os.sep, "") + "; one finding, everything else below counts"
+        return result(status, message, output=output, command=f"check_constraints.py --gate {ctx['gate'] or 7}")
+    add("docs", "constraints", range(2, 9), range(2, 9), constraints)
 
     def board_stats(ctx):
         if not ctx["board"]:
@@ -189,7 +226,8 @@ def build_registry():
 
     def parity(ctx):
         if not ctx["board"]:
-            return skip("no board")
+            return result("skip", "no board" + (": it is made after gate 4, compared from gate 6" if ctx["gate"] == 4 else ""),
+                          not_yet=ctx["gate"] == 4)
         if ctx["netlist_from_board"]:
             return skip("no netlist export: board netlist used, schematic = board not provable (say so in the report)")
         return subproc(ctx, "pcb_nets.py", [ctx["board"], "--netlist", ctx["net"]],
@@ -215,16 +253,29 @@ def build_registry():
     add("netlist", "audit_netlist_corrupt", (4, 6, 7), (4,), corrupt)
 
     def rails(ctx):
-        if not ctx["net"]:
-            return skip("no netlist and no board")
         if not ctx["rails_expect"]:
-            return skip("no docs/rails-expect.json")
+            return result("warn" if ctx["gate"] == 3 else "skip", "no docs/rails-expect.json"
+                          + ("; right only if no divider sets a voltage or a threshold" if ctx["gate"] == 3 else ""))
+        source = [ctx["net"], "--discover"]
+        if not ctx["net"]:
+            with open(ctx["rails_expect"], encoding="utf-8") as fh:
+                if '"rt"' not in fh.read():
+                    return result("fail" if ctx["gate"] == 3 else "skip", "no netlist, and docs/rails-expect.json has no planned rt and rb")
+            source = ["--values"]
         out = os.path.join(ctx["findings_dir"], "rails.json")
         ctx["written"].append(out)
-        return subproc(ctx, "check_rails.py", [ctx["net"], "--expect", ctx["rails_expect"], "--discover", "--findings", out]
+        return subproc(ctx, "check_rails.py", source + ["--expect", ctx["rails_expect"], "--findings", out]
                        + (["--waivers", ctx["waivers"]] if ctx["waivers"] else []),
                        summary=lambda o, d, rc: next((x for x in reversed(o) if "checks;" in x), o[-1] if o else ""))
-    add("netlist", "rails", (3, 4, 6, 7), (), rails)
+    add("netlist", "rails", (2, 3, 4, 6, 7), (3,), rails)
+
+    def connectors(ctx):
+        if not ctx["interfaces"]:
+            return skip("no docs/interfaces.md")
+        r = subproc(ctx, "check_connector.py", [ctx["interfaces"]], warn_on_1=True,
+                    summary=lambda o, d, rc: "; ".join(x.strip() for x in o if ": FAIL" in x or ": ok" in x))
+        return skip("docs/interfaces.md has no pin table") if r["details"].get("exit_code") == 2 else r
+    add("docs", "connectors", (2, 4), (), connectors)
 
     def decoupling(ctx):
         if not ctx["net"]:
@@ -242,8 +293,10 @@ def build_registry():
             if not s:
                 return o[-1] if o else ""
             return (f"{s.get('caps', 0)} caps, {s.get('assigned', 0)} assigned; blocker {s.get('blocker', 0)}, "
-                    f"major {s.get('major', 0)}, minor {s.get('minor', 0)}" + ("" if s.get("board") else "; netlist only"))
-        r = subproc(ctx, "check_decoupling.py", [ctx["net"]] + board + ["--json", "--findings", out]
+                    f"major {s.get('major', 0)}, minor {s.get('minor', 0)}" + ("" if s.get("board") else "; netlist only")
+                    + "".join("; " + (x if len(x) < 90 else x[:87] + "...") for x in s.get("notes", [])[1:]))
+        reg = ["--constraints", ctx["constraints"]] if os.path.isfile(ctx["constraints"]) else []
+        r = subproc(ctx, "check_decoupling.py", [ctx["net"]] + board + ["--json", "--findings", out] + reg
                     + (["--waivers", ctx["waivers"]] if ctx["waivers"] else []), summary=summ, parse_json=True)
         if held.get("data") and "output" in r["details"]:
             r["details"]["output"] = [f"{f['check']} {f['severity']:<8}{f['cap']} -> {f['target']}: {f['message']}"
@@ -296,11 +349,35 @@ def build_registry():
         return subproc(ctx, "lint_stale_values.py", [ctx["project"]])
     add("docs", "lint_stale_values", (7,), (7,), stale)
 
+    def parts_live(ctx):
+        if not ctx["parts"]:
+            return skip("no docs/parts.csv (columns ref or role, lcsc, qty; or --parts)")
+        held = {}
+
+        def summ(out, data, rc):
+            held.update(data or {})
+            t = held.get("temperature") or {}
+            span = f", {t.get('min')}..{t.get('max')} °C from JLC and the temp column" if t else ""
+            return f"{len(held.get('lines', []))} lines, parts ${held.get('parts_cost', 0)}{span}, {len(held.get('findings', []))} finding(s)"
+        r = subproc(ctx, "bom_cost.py", [ctx["parts"], "--live", "--qty", ctx["qty"], "--json"], summary=summ, parse_json=True)
+        if r["details"].get("exit_code") == 1:
+            return skip("JLC not read, nothing checked live: " + "; ".join(held.get("live", ["no output"])))
+        if r["status"] != "pass":
+            return r
+        if "parts_cost" not in held or not held.get("lines"):
+            return result("fail", "bom_cost.py gave no live result", command=r["details"]["command"])
+        differs = [x for x in held.get("live", []) if "agrees with JLC" not in x]
+        r["details"]["output"] = [f"{f['rule']} {f['message']}" for f in held["findings"]] + differs
+        gone = any(f["rule"] in ("STOCK", "NO-LCSC") for f in held["findings"]) or any("not found" in x for x in differs)
+        r["status"] = "fail" if gone else "warn" if r["details"]["output"] else "pass"
+        return r
+    add("cost", "parts_live", (2,), (2,), parts_live)
+
     def cost(ctx):
         if not ctx["net"]:
             return skip("no netlist and no board")
         board = ["--pcb", ctx["board"]] if ctx["board"] and ctx["gate"] != 4 else []
-        return subproc(ctx, "bom_cost.py", [ctx["net"]] + board + ["--strict"], warn_on_1=True,
+        return subproc(ctx, "bom_cost.py", [ctx["net"]] + board + ["--strict", "--qty", ctx["qty"]], warn_on_1=True,
                        summary=lambda o, d, rc: next((x for x in o if x.startswith("BOM:")), o[0] if o else ""))
     add("cost", "bom_cost", (4, 7), (), cost)
 
@@ -310,7 +387,7 @@ def build_registry():
             return skip("no findings files were written")
         return subproc(ctx, "findings_gate.py", files + (["--waivers", ctx["waivers"]] if ctx["waivers"] else []),
                        summary=lambda o, d, rc: next((x for x in o if "open," in x), o[-1] if o else ""))
-    add("findings", "findings_gate", (3, 4, 6, 7), (), fgate)
+    add("findings", "findings_gate", (2, 3, 4, 6, 7), (), fgate)
     return reg
 
 
@@ -347,13 +424,16 @@ def evaluate(registry, ctx, strict=False):
         if strict and r["status"] == "warn":
             r["status"] = "fail"
             r["message"] += " (--strict)"
-        checks.append({"category": s.category, "check_id": s.check_id, "required": s.required(ctx.get("gate"), ctx.get("tier", "A")),
+        required = s.required(ctx.get("gate"), ctx.get("tier", "A")) and not r.get("details", {}).get("not_yet")
+        checks.append({"category": s.category, "check_id": s.check_id, "required": required,
                        "status": r["status"], "message": r["message"], "details": r.get("details", {}),
                        "duration_s": round(time.monotonic() - t, 3)})
     summary = {"total_checks": len(checks)}
     for k in ("pass", "warn", "fail", "skip"):
         summary[k] = sum(1 for c in checks if c["status"] == k)
-    return {"gate_version": VERSION, "gate": ctx.get("gate"), "tier": ctx.get("tier", "A"),
+    gate = ctx.get("gate")
+    later = [f"{s.check_id} (gate {min(s.gates)})" for s in registry if gate and min(s.gates) > gate]
+    return {"gate_version": VERSION, "gate": gate, "tier": ctx.get("tier", "A"), "not_applicable_yet": later,
             "overall_status": overall(checks), "summary": summary, "checks": checks,
             "elapsed_s": round(time.monotonic() - t0, 3)}
 
@@ -383,6 +463,9 @@ def render(res):
     inc = [c for c in res["checks"] if c["status"] == "skip" and c["required"]]
     for c in inc:
         out.append(f"\n[INCOMPLETE] {c['check_id']} is required here: {c['message']}")
+        out += ["    " + x for x in c["details"].get("output", [])]
+    if res.get("not_applicable_yet"):
+        out.append("\nNot applicable yet: " + ", ".join(res["not_applicable_yet"]))
     return "\n".join(out)
 
 
@@ -468,22 +551,106 @@ def self_test():
     byid = {ln.split("|")[2].strip(): ln.split("|")[4].strip() for ln in txt.splitlines() if ln.startswith("| ") and "Category" not in ln}
     assert byid.get("parity") == "PASS" and byid.get("check_decoupling") == "PASS", txt
     assert byid.get("drc_gate") == "SKIP" and byid.get("findings_gate") == "PASS", txt
+    assert byid.get("constraints") == "WARN" and txt.count("method.md") == 1 and "one finding" in txt, txt    # an older project: once
+    own = os.path.join(d, "own")                                                  # the auditor's register instead
+    os.makedirs(own)
+    keys = [(o, k) for kind, o in (("net", "*"), ("part", "*"), ("board", "board")) for k in check_constraints.QUESTIONS[kind]]
+    with open(os.path.join(own, "c.csv"), "w", encoding="utf-8") as fh:
+        fh.write("\n".join([",".join(check_constraints.COLUMNS)] + [
+            f"K-{n:02d},{o},{k},demand,1,mm,data sheet p.1,board_stats.py,8,open," for n, (o, k) in enumerate(keys, 1)]) + "\n")
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        rc = main(["--project", proj, "--gate", "6", "--constraints", os.path.join(own, "c.csv")])
+    txt = buf.getvalue()
+    byid = {ln.split("|")[2].strip(): ln.split("|")[4].strip() for ln in txt.splitlines() if ln.startswith("| ") and "Category" not in ln}
+    assert byid.get("constraints") == "WARN", txt
     assert os.path.isfile(os.path.join(proj, "build", "findings", "decoupling.json"))
     head = txt.split("\n")[1]
     if shutil.which("kicad-cli") or os.environ.get("KICAD_CLI"):
         assert "INCOMPLETE" in head and rc == 1, txt                         # Tier B: DRC JSON required at gate 6
     else:
         assert ("PASS" in head or "WARN" in head) and rc == 0, txt          # Tier A: DRC taken as given
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        main(["--project", proj])
+    assert "| parity " in buf.getvalue() and "gate_checks" not in buf.getvalue(), buf.getvalue()   # stand-alone
     os.remove(os.path.join(proj, "build", "net.kicad_net"))                       # Tier A without an export
     with contextlib.redirect_stdout(io.StringIO()) as buf:
         main(["--project", proj, "--gate", "4"])
     txt = buf.getvalue()
-    assert "board netlist used" in txt and "INCOMPLETE" in txt.split("\n")[1], txt  # parity required at gate 4
+    assert "board netlist used" in txt and "INCOMPLETE" in txt.split("\n")[1], txt  # a board, no export: parity open
+    shutil.copy(os.path.join(fx, "clean.kicad_net"), os.path.join(proj, "build", "net.kicad_net"))
+    os.remove(os.path.join(proj, "hardware", "board.kicad_pcb"))
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        main(["--project", proj, "--gate", "4"])                                  # no board yet: not asked for
+    assert "made after gate 4" in buf.getvalue() and "[INCOMPLETE] parity" not in buf.getvalue(), buf.getvalue()
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        assert main(["--project", proj, "--gate", "6"]) == 1 and "[INCOMPLETE] parity" in buf.getvalue()    # planted
+    # gates 1 and 2: documents alone are INCOMPLETE; the report's answers decide; planned dividers are checked
+    early = os.path.join(d, "early")
+    os.makedirs(os.path.join(early, "docs", "audits"))
+
+    def put(name, text):
+        with open(os.path.join(early, "docs", name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def go(gate):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = main(["--project", early, "--gate", str(gate)])
+        return code, out.getvalue()
+    for g in (1, 2):
+        code, txt = go(g)
+        assert code == 1 and "INCOMPLETE" in txt.split("\n")[1] and f"G{g}-01" in txt, txt        # planted: empty project
+    put("requirements.md", check_gate_docs.REQ)
+    code, txt = go(1)
+    assert code == 1 and "INCOMPLETE" in txt.split("\n")[1] and "| PASS" in txt, txt            # planted: documents only
+    put("audits/gate1-2026-01-02.md", check_gate_docs.skeleton(1).replace("| | |", "| ok | requirements.md |"))
+    code, txt = go(1)
+    assert code == 0 and "PASS" in txt.split("\n")[1] and "board_stats (gate 4)" in txt, txt
+    put("interfaces.md", "## J1\n| Pin | Signal |\n|---|---|\n| 1 | 12V |\n| 2 | GND |\n| 3 | TX |\n")
+    put("rails-expect.json", json.dumps({"checks": [{
+        "id": "3V3", "rt": "68k", "rb": "15k", "vref_v": {"min": 0.581, "typ": 0.596, "max": 0.611}, "vref_source": "p.5",
+        "expect_v": {"min": 3.2, "max": 3.45}, "expect_source": "p.7"}]}))
+    txt = go(2)[1]
+    status = {ln.split("|")[2].strip(): ln.split("|")[4].strip() for ln in txt.splitlines() if ln.startswith("| ")}
+    assert status["rails"] == "FAIL" and status["connectors"] == "WARN" and "at 1 %: none" in txt, txt   # planted: both
+    # gate 3 asks for what exists then, and can end green
+    txt = go(3)[1]
+    status = {ln.split("|")[2].strip(): ln.split("|")[4].strip() for ln in txt.splitlines() if ln.startswith("| ")}
+    assert status["rails"] == "FAIL" and status["documents"] == "SKIP", txt                               # planted: both
+    put("calculations.md", "### C-01 loss\n2 W\n## Absolute-maximum table\n| Pin | Limit | Normal |\n|---|---|---|\n| U1 VIN | 30 V | 13 |\n")
+    put("parts.csv", "ref,lcsc,qty,mpn\nU1,C1234,1,ABC123\n")
+    os.makedirs(os.path.join(early, "docs", "parts"))
+    put("parts/ABC123.md", "# ABC123\nabsolute maximum 30 V (p.4)\n")
+    put("rails-expect.json", json.dumps({"checks": [{
+        "id": "3V3", "rt": "82k 0.1%", "rb": "18k 0.1%", "vref_v": {"min": 0.581, "typ": 0.596, "max": 0.611}, "vref_source": "p.5",
+        "expect_v": {"min": 3.1, "max": 3.5}, "expect_source": "p.7"}]}))
+    code, txt = go(3)
+    assert code == 0 and "WARN" in txt.split("\n")[1] and "INCOMPLETE" not in txt, txt                   # only the register is missing
+    # parts_live with a stand-in for bom_cost.py: what it reports, and JLC out of reach
+    fakes = os.path.join(d, "fakes")
+    os.makedirs(fakes)
+    spec = next(s for s in build_registry() if s.check_id == "parts_live")
+    fctx = {"scripts": fakes, "project": d, "timeout": 20.0, "rel": str, "parts": "parts.csv", "qty": "2"}
+
+    def live(code, **report):
+        with open(os.path.join(fakes, "bom_cost.py"), "w", encoding="utf-8") as fh:
+            fh.write(f"print({json.dumps(json.dumps(report))}); raise SystemExit({code})\n")
+        return spec.run(fctx)
+    fine = {"lines": [1], "parts_cost": 3.5, "findings": [], "live": ["every category and assembly type agrees with JLC"]}
+    assert live(0, **fine)["status"] == "pass"
+    offline = live(1, lines=[1], findings=[], live=["JLC API not reachable (URLError)"])          # planted: offline
+    assert offline["status"] == "skip" and "not reachable" in offline["message"] and spec.required(2), offline
+    assert live(0, **dict(fine, findings=[{"rule": "STOCK", "message": "C1: 0 in stock"}]))["status"] == "fail"    # planted
+    assert live(0, **dict(fine, live=["C1 (R1): not found live"]))["status"] == "fail"                         # planted
+    assert live(0, **dict(fine, findings=[{"rule": "STD-ONLY", "message": "C2"}]))["status"] == "warn"
+    assert live(0, lines=[1], findings=[], live=[])["status"] == "fail"                    # no live result is no pass
+    assert spec.run(dict(fctx, parts=None))["status"] == "skip"
     shutil.rmtree(d, ignore_errors=True)
     print("self-test OK: PASS/WARN/FAIL/INCOMPLETE from fake checks, --strict, optional skips, other gates, duplicate "
           "ids and crashing runners; exit 2 and timeouts fail, list lints warn, details cut at 8; a fixture project "
           "runs at gate 6 (parity, decoupling, findings gate) and, without an export, uses the board netlist and is "
-          "INCOMPLETE at gate 4")
+          "INCOMPLETE at gate 4; gates 1 and 2 are INCOMPLETE on an empty project and with documents only, "
+          "PASS once the report answers every check; a planned divider outside its window fails without a netlist; the live parts check is INCOMPLETE offline and fails on "
+          "missing stock")
 
 
 def main(argv):
@@ -494,7 +661,7 @@ def main(argv):
         print(__doc__.strip())
         return 2
     opts = {"--project": ".", "--gate": None, "--json": None, "--board": None, "--netlist": None, "--fab": None,
-            "--drc": None, "--pairs": None, "--findings-dir": None, "--timeout": "120"}
+            "--drc": None, "--pairs": None, "--findings-dir": None, "--parts": None, "--constraints": None, "--qty": "2", "--timeout": "120"}
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -521,7 +688,8 @@ def main(argv):
         print("gate_summary: --gate 1-8", file=sys.stderr)
         return 2
     given = {k: (os.path.abspath(os.path.join(project, opts["--" + k.replace("_", "-")])) if opts["--" + k.replace("_", "-")] else None)
-             for k in ("board", "netlist", "fab", "drc", "pairs", "findings_dir")}
+             for k in ("board", "netlist", "fab", "drc", "pairs", "findings_dir", "parts", "constraints")}
+    given["qty"] = opts["--qty"]
     ctx = None
     try:
         ctx = make_ctx(project, given, gate, float(opts["--timeout"]))

@@ -220,8 +220,10 @@ def main(argv):
         return 2
     tol = float(argv[argv.index("--tol") + 1]) if "--tol" in argv else 0.5
     with open(argv[0], encoding="utf-8") as fh:
-        n, findings = analyse(parse(fh.read()), tol)
+        tree = parse(fh.read())
+    n, findings = analyse(tree, tol)
     report(n, findings)
+    print(f"tolerance {tol:g} deg (45-degree grid is house taste); {len(children(tree, 'arc'))} track arcs not judged")
     return 1 if ("--strict" in argv and findings) else 0
 
 

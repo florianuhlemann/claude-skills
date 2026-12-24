@@ -1,57 +1,28 @@
-# Lessons learned (audit-relevant)
+# Lessons learned (audits)
 
-The incidents behind this skill's rules. The first list is copied
-verbatim from pcb-design's lessons learned (0.6.0, "The stories behind
-the rules"); keep identical. Lessons from the audits themselves follow
-under "From the audits"; new audit lessons go into both skills in the
-same release.
+**Entry rule.** A lesson enters only if it can be phrased as a question or a
+step that would also have helped on three unlike boards (for example a motor
+power stage, a battery radio sensor, a low-noise amplifier). Otherwise it
+belongs to that project's retrospective. No part numbers, no board portraits.
 
-- **Decoupling distance measured, not ticked** — "1–2 mm" was claimed
-  for four revisions while it was 6 mm.
-- **Independent audit before the first order tag** — three audits after
-  three tags, merged into one, would have saved two releases.
-- **Check audit premises first** — six findings quoted a fab minimum of
-  0.16 mm (JLC: 0.2 mm), another part's drawing, and necks that did not
-  exist in the fill.
-- **Lints with positive self-test cases** — the first entry-angle lint
-  folded the angle (backwards counted as axial), skipped IC pins, GND
-  and unnumbered pads, and hid in-pad bends behind a minimum-length
-  filter; the owner saw every miss at a glance.
-- **Designator ranges in the CPL** — `R1-R5` in the BOM silently dropped
-  16 parts from the placement file.
-- **Schematic gate held separately in reworks** — schematic and layout
-  changes presented together let a wiring change through unreviewed.
-- **kicad-cli ignores project DRC exclusions** — tested on KiCad 10;
-  hence the allowlist file and `drc_gate.py`.
-- **A "passing" check that checked nothing** — a zone script died in a
-  pipe, DRC ran on the old board and reported 0 violations: verify the
-  verifier, verify the edit in the file.
-
-From the second board ("Numbers"), copied verbatim:
-
-**Numbers:** three audits, 51 findings, no wiring error in any of them;
-the rework was thermal assumptions, layout, production data,
-connectors, and documentation claims. Six audit premises were wrong
-and were declined with numbers.
-
-## From the audits (pcb-audit 0.2.0)
-
-Seven independent audits of two boards, all run without kicad-cli,
-three and four rounds each.
-
-- **Drill origin offset that DRC passed** — on one board's first
-  release the drill files were written with the absolute origin while
-  the gerbers and the placement file used the aux origin, so every drill
-  sat a whole origin shift away from its pad. DRC, ERC and the renders
-  were clean, because they look at the board, not at the export, and the
-  release went out without the independent pre-tag audit; parsing the fab
-  files and looking for a flash under every drill finds it at once.
-  Hence `check_fab_files.py` on the files that get ordered.
-- **A loop length cited three revisions after it was measured** — a
-  datasheet layout rule for a short capacitor loop was accepted as a
-  deviation with its measured length and via count; the board was
-  re-routed afterwards, and the review document, the changelog and the
-  claims pass went on citing the old number while the routed loop had
-  grown to about three times that length. Hence the sign-off sweep: every
-  accepted measurement is re-measured on the current board, on routed
-  copper (`net_path.py`), never carried forward.
+| What process failed | How it showed | Which step catches it now |
+|---|---|---|
+| The auditor worked through the designer's list | what the list lacked was found late, by the owner or by chance | own profile, risks and demands before reading (G1-10, G1-11, G2-19) |
+| A finding became one more trap in a list | the next kind of board got the traps of the last one | line "Method gap" in the report |
+| A measurement was carried forward | a length accepted once was cited for three revisions after a re-route; a distance was ticked, never measured | sign-off sweep; routed copper with `net_path.py` |
+| The check looked at the design, not at what is ordered | drills and gerbers had different origins; DRC and renders were clean | `check_fab_files.py` on the files that are ordered |
+| A check could not fail | DRC ran on an old file; lints folded an angle or left out unconnected pads | self-test, negative control, reading what a script skips |
+| The check inherited the designer's reading | expectations made from his documents: hundreds of pins ok, a misread switch contact among them | the auditor reads the original again (row "Originals read again") |
+| A planned measurement was taken as proof | the instrument would have pulled the node far from its value | G2-20: range, load on the node, accuracy, access |
+| A gate asked for what the next gate makes | it could only end INCOMPLETE, so nobody read the word any more | `gate_summary.py` asks of each gate what exists then |
+| "There is none" was accepted | the searched field was empty in most records; the board got extra parts for it | G2-02: field, candidates, empty ones, second way |
+| A cure was noted, not calculated | the better parts did not suffice either | cures are recomputed; `check_rails.py` prints what fits |
+| "Recalculated" was written before calculating | by the auditor himself | evidence rule of the report gate |
+| A front-page phrase stood for a data sheet fact | a connection the pin table asks for was missing | follow each clock, supply and reset to every pin (G2-09) |
+| Only the intended state was examined | faults, mirrored plugs, reset states and dips changed who drives what | questions `driver`, `leaves`, `faults`, `handling` |
+| Assumed surroundings were argued over | two rounds about a temperature while an unrated part went unnoticed | G2-17: data sheets only, part by part |
+| Freedom was not listed | crossings were fought with vias; turning one part and sorting free contacts removed them | G2-18, gate 6 item 0 |
+| Audit premises were not checked | findings declined with numbers: another part's drawing, a fab limit misremembered | premise first, source quoted |
+| Audits ran after the tag | three audits after three tags cost two releases | one independent audit before the first order tag |
+| Schematic and layout changes were shown together | a wiring change went through unseen | schematic is its own gate in a rework |
+| Scope changed during an audit | findings on parts that no longer existed | "Scope" section, header row "Scope changes" |

@@ -5,6 +5,12 @@ worst case over every tolerance corner, against an expectation written from the 
   python3 scripts/check_rails.py build/net.kicad_net [--expect docs/rails-expect.json] [--discover]
         [--findings OUT.json] [--waivers hardware/waivers.txt ...] [--margin-pct 10]
         [--res-refs REGEX] [--corrupt] [--json] [--self-test]
+  python3 scripts/check_rails.py --values [--expect docs/rails-expect.json] [--corrupt] ...
+
+--values is for gates 2 and 3, before a netlist exists: each check carries its planned divider as
+"rt": "68k", "rb": "15k" (series parts "68k+1k"), and ic, fb_pin and out_net may be left out. With a
+netlist rt and rb are ignored: what is wired counts. A check that leaves its window also prints the
+Rt/Rb ratios that would fit at its tolerance, or "none".
 
 docs/rails-expect.json, written by the designer from docs/parts/ (never from the schematic):
   {"version": 1, "gnd_nets": "^(GND|AGND|PGND)$",
@@ -18,25 +24,33 @@ kind feedback   Vout = Vref (1 + Rt/Rb) + I_in Rt        I_in positive INTO the 
 kind adjust3    Vout = Vref (1 + Rb/Rt) + I_adj Rb       LM317 style: Rt = OUT-ADJ, Rb = ADJ-ground,
                                                          I_adj positive OUT of the ADJ pin into the node
 kind threshold  Vtrip = Vth (1 + Rt/Rb)                  EN/UVLO/reset divider: vref_v is the pin's
-                                                         threshold, expect_v the rail's trip window
+                                                         threshold, expect_v the rail's trip window.
+                For trip and release: "vref_v": {"rising": {...}, "falling": {...}}, expect_v likewise
+load_reg_pct    {"min": 0, "max": 2.4}, or 1.5 for +-, with load_reg_source (page): change of Vout over load,
+                light load included, that V_FB does not contain; widens a regulator's worst case
+A string of three or more resistors with pins of the same IC at its inner nodes (one divider for under- and
+over-voltage) is followed through those pins if they are inputs; pins of other parts: "taps": ["U4.2"].
 Rt = resistors from the pin's net (mid) to out_net, Rb = resistors from mid to a ground net; several
 per side are parallel, chains through pass-through nodes (two resistor pins, nothing else) are in
-series. Tolerance per resistor from its Tolerance property, else the check's r_tol_pct (default 1.0).
+series. Tolerance per resistor from its Tolerance property or value text ("82k 0.1%"), else the check's r_tol_pct (default 1.0).
 All corners (Vref min/max, each resistor -/+, I_in min/max) are evaluated: min and max are exact.
-Findings (gate 4; schema findings/1 with --findings):
+Findings (gate 4, with --values gate 2; schema findings/1 with --findings):
   RAIL-VOUT        blocker  nominal (Vref typ, nominal R) outside expect_v
   RAIL-BORDER      major    nominal inside, worst case outside
   RAIL-MARGIN      note     worst case inside, closer to a limit than --margin-pct of the window
   RAIL-NODIV       blocker  no Rt or no Rb at the declared pin (fail closed), or the pin is not there
   RAIL-DNP         major    a resistor of an arm is DNP (computed without it)
   RAIL-EXTRA       major    another resistor path at the node, to a net that is neither out nor ground
-  RAIL-SOURCE      major    vref_source without a page (p.6 / page 6) or expect_source without a page
+  RAIL-ONEWAY      note     a threshold with one direction only: trip or release is not checked
+  RAIL-SOURCE      major    vref_source (or load_reg_source) without a page (p.6 / page 6) or expect_source without a page
                             or requirement ID (R-07)
-  RAIL-IMPLAUSIBLE blocker  computed voltage below 0.3 V or above 100 V (an input error is likely)
+  RAIL-IMPLAUSIBLE blocker  computed voltage below 0.3 V or above 100 V, or for a window outside these
+                            below a third or above three times of it (an input error is likely)
   RAIL-UNVERIFIED  minor    --discover: a divider at a FB/VFB/ADJ pin that no check declares
 --corrupt doubles the first Rt resistor of the first check in memory: the check must then fail
 (exit 0 "corruption detected", exit 1 "verifier blind"). Discovery needs pin names (pinfunction)
-in the netlist; kicad-cli and pcb_nets.py --write-net write them.
+in the netlist; kicad-cli and pcb_nets.py --write-net write them. Dividers at pins with other names (EN,
+SENSE, SET ...) are no finding but listed, as is what was taken as ground and as a resistor.
 Exit 0 no blocker/major (waived ones excluded), 1 otherwise, 2 input error (expectation file
 invalid, value not parseable, min > max). The divider rules of --discover follow kicad-happy's
 detect_voltage_dividers (MIT); the anchored detection, tolerance corners, source
@@ -59,10 +73,11 @@ DEF_RES = r"^R\d+$"
 FB_FUNC = re.compile(r"(^|[^A-Z])(V?FB\d*|ADJ|COMP)([^A-Z]|$)", re.I)
 PAGE = re.compile(r"\b(p|pp|page|s)\.?\s*\d+", re.I)
 REQ = re.compile(r"\b[A-Z][A-Z0-9]*-\d+\b")
+DRIVES = ("output", "power_out", "power_in", "bidirectional", "tri_state", "open_collector", "open_emitter")
 KINDS = ("feedback", "adjust3", "threshold")
 SEV = {"RAIL-VOUT": "blocker", "RAIL-BORDER": "major", "RAIL-MARGIN": "note", "RAIL-NODIV": "blocker",
        "RAIL-DNP": "major", "RAIL-EXTRA": "major", "RAIL-SOURCE": "major", "RAIL-IMPLAUSIBLE": "blocker",
-       "RAIL-UNVERIFIED": "minor"}
+       "RAIL-UNVERIFIED": "minor", "RAIL-ONEWAY": "note"}
 
 
 class InputError(ValueError):
@@ -75,8 +90,11 @@ def short(net):
 
 def tol_of(comp, default):
     t = comp["props"].get("Tolerance") or comp["props"].get("tolerance") or ""
-    m = re.search(r"([\d.]+)\s*%", t)
-    return (float(m.group(1)), "part") if m else (default, "check")
+    for text, where in ((t, "part"), (comp["value"], "value")):
+        m = re.search(r"(\d+(?:[.,]\d+)?)\s*%", text)
+        if m:
+            return float(m.group(1).replace(",", ".")), where
+    return default, "check"
 
 
 class Net:
@@ -123,6 +141,65 @@ class Net:
                 out.append((node, chain))
         return out
 
+    def string(self, mid, ic, taps, stop):
+        """({end net: chain}, [tap pins]) when mid sits in one string of resistors whose other inner nodes hold
+        only sensing pins of the same IC or declared taps (capacitors aside); else (None, []). stop(net): a rail."""
+        def members(node):
+            here = [(r, p) for r, p in self.by_net.get(node, []) if not (re.match(r"C\d", r) and len(self.comps[r]["pins"]) == 2)]
+            return [r for r, _ in here if r in self.res], [(r, p) for r, p in here if r not in self.res]
+
+        def senses(r, p):
+            return f"{r}.{p}" in taps or (r == ic and self.comps[r]["pins"][p].get("type", "") not in DRIVES)
+        arms, seen = {}, []
+        if len(members(mid)[0]) != 2:
+            return None, []                    # a third resistor at the pin: something is injected there
+        for r in members(mid)[0]:
+            chain, node = [r], self.other(r, mid)
+            while node != mid and not stop(node):
+                rs, pins = members(node)
+                if len(rs) != 2 or not all(senses(*p) for p in pins):
+                    break
+                seen += [f"{a}.{b}" for a, b in pins]
+                nxt = next((x for x in rs if x not in chain), None)
+                if nxt is None:
+                    break
+                chain.append(nxt)
+                node = self.other(nxt, node)
+            arms[node] = chain
+        return (arms, sorted(set(seen))) if seen and len(arms) == 2 else (None, [])
+
+
+def planned(checks):
+    """(checks, comps): the checks' own rt/rb as a netlist, so that evaluate() needs no second formula."""
+    out, comps = [], {}
+    for i, c in enumerate(checks):
+        for k in ("id", "rt", "rb"):
+            if not c.get(k):
+                raise InputError(f"check {i + 1}: '{k}' missing (--values needs the planned divider)")
+        c = {"ic": c["id"], "fb_pin": "FB", "out_net": f"out{i}", **c}
+        ic = comps.setdefault(str(c["ic"]), {"value": "", "props": {}, "dnp": False, "pins": {}})
+        if str(c["fb_pin"]) in ic["pins"]:
+            raise InputError(f"{c['id']}: {c['ic']} pin {c['fb_pin']} has two checks")
+        ic["pins"][str(c["fb_pin"])] = {"net": f"mid{i}", "func": ""}
+        ic["pins"].update({f"out#{i}": {"net": c["out_net"], "func": ""}, "gnd#": {"net": "GND", "func": ""}})
+        for arm, end in (("Rt", c["out_net"]), ("Rb", "GND")):
+            parts, node = str(c[arm.lower()]).split("+"), f"mid{i}"
+            for k, val in enumerate(parts, 1):
+                nxt = end if k == len(parts) else f"{arm}{i}-{k}"
+                comps[f"{arm}{k}@{c['id']}"] = {"value": val.strip(), "props": {}, "dnp": False, "pins": {
+                    "1": {"net": node, "func": ""}, "2": {"net": nxt, "func": ""}}}
+                node = nxt
+        out.append(c)
+    return out, comps
+
+
+def ratio_that_fits(spec, tol_pct):
+    """(lowest, highest) Rt/Rb whose worst case stays in the window, FB current left out; None if none does."""
+    (v_lo, _, v_hi), (e_lo, _, e_hi), t = spec["vref"], spec["expect"], tol_pct / 100
+    v_lo, v_hi = v_lo * (1 + spec["reg"][0] / 100), v_hi * (1 + spec["reg"][1] / 100)
+    lo, hi = (e_lo / v_lo - 1) * (1 + t) / (1 - t), (e_hi / v_hi - 1) * (1 - t) / (1 + t)
+    return (lo, hi) if 0 < lo <= hi else None
+
 
 def window(d, what):
     if not isinstance(d, dict) or "min" not in d or "max" not in d:
@@ -132,6 +209,21 @@ def window(d, what):
     if lo > hi or not lo <= typ <= hi:
         raise InputError(f"{what}: min {lo} <= typ {typ} <= max {hi} does not hold")
     return lo, typ, hi
+
+
+WAYS = ("rising", "falling")
+
+
+def directions(c):
+    """A check whose vref_v and expect_v hold rising and falling windows, as one check per direction."""
+    both = [isinstance(c.get(k), dict) and any(w in c[k] for w in WAYS) for k in ("vref_v", "expect_v")]
+    if not any(both):
+        return [c]
+    if not all(both) or c.get("kind") != "threshold" or any(w not in c[k] for k in ("vref_v", "expect_v") for w in WAYS):
+        raise InputError(f"check {c.get('id')}: rising and falling need kind threshold and both words in vref_v and expect_v")
+    if window(c["vref_v"]["falling"], "falling")[1] >= window(c["vref_v"]["rising"], "rising")[1]:
+        raise InputError(f"check {c.get('id')}: the falling threshold is not below the rising one")
+    return [{**c, "id": f"{c['id']} {w}", "vref_v": c["vref_v"][w], "expect_v": c["expect_v"][w], "way": w} for w in WAYS]
 
 
 def parse_check(c, i):
@@ -144,7 +236,14 @@ def parse_check(c, i):
     out = {"id": str(c["id"]), "kind": kind, "ic": str(c["ic"]), "pin": str(c["fb_pin"]),
            "out_net": short(str(c["out_net"])), "vref": window(c["vref_v"], f"{c['id']} vref_v"),
            "expect": window(c["expect_v"], f"{c['id']} expect_v"), "vref_source": str(c.get("vref_source", "")),
-           "expect_source": str(c.get("expect_source", "")), "r_tol": float(c.get("r_tol_pct", 1.0)), "i": (0.0, 0.0)}
+           "expect_source": str(c.get("expect_source", "")), "r_tol": float(c.get("r_tol_pct", 1.0)), "i": (0.0, 0.0),
+           "reg": (0.0, 0.0), "reg_source": str(c.get("load_reg_source", "")), "way": c.get("way", ""),
+           "taps": [str(t).replace(":", ".") for t in c.get("taps", [])]}
+    if "load_reg_pct" in c:
+        x = c["load_reg_pct"]
+        if kind == "threshold":
+            raise InputError(f"{c['id']}: load_reg_pct belongs to a regulator output, not to a threshold")
+        out["reg"] = (-abs(float(x)), abs(float(x))) if isinstance(x, (int, float)) else window(x, f"{c['id']} load_reg_pct")[::2]
     if out["r_tol"] < 0:
         raise InputError(f"{c['id']}: r_tol_pct < 0")
     if "ifb_ua" in c:
@@ -178,6 +277,10 @@ def evaluate(spec, net, gnd_re, margin_pct=10.0):
         f.append(("RAIL-SOURCE", f"vref_source names no page: '{spec['vref_source'] or '(empty)'}'"))
     if not (PAGE.search(spec["expect_source"]) or REQ.search(spec["expect_source"])):
         f.append(("RAIL-SOURCE", f"expect_source names no page or requirement ID: '{spec['expect_source'] or '(empty)'}'"))
+    if spec["reg"] != (0.0, 0.0) and not PAGE.search(spec["reg_source"]):
+        f.append(("RAIL-SOURCE", f"load_reg_source names no page: '{spec['reg_source'] or '(empty)'}'"))
+    if spec["kind"] == "threshold" and not spec["way"]:
+        f.append(("RAIL-ONEWAY", "one direction only: give vref_v and expect_v as rising and falling, so that trip and release are both checked"))
     pin = net.comps.get(spec["ic"], {}).get("pins", {}).get(spec["pin"])
     if not pin:
         f.append(("RAIL-NODIV", f"{spec['ic']} pin {spec['pin']} is not in the netlist"))
@@ -185,7 +288,8 @@ def evaluate(spec, net, gnd_re, margin_pct=10.0):
     mid = short(pin["net"])
     res["mid"], res["func"] = mid, pin["func"]
     rt_ch, rb_ch, extra, dnp = [], [], [], []
-    for end, ch in net.chains(mid):
+    arms, res["taps"] = net.string(mid, spec["ic"], spec["taps"], lambda n: n == spec["out_net"] or gnd_re.search(n))
+    for end, ch in (list(arms.items()) if arms else net.chains(mid)):
         live = [r for r in ch if not net.comps[r]["dnp"]]
         dead = [r for r in ch if net.comps[r]["dnp"]]
         side = "rt" if end == spec["out_net"] else ("rb" if gnd_re.search(end) else None)
@@ -204,7 +308,7 @@ def evaluate(spec, net, gnd_re, margin_pct=10.0):
                               f"(computed without it)"))
     for end, ch in extra:
         f.append(("RAIL-EXTRA", f"{'+'.join(ch)} joins {mid} to {end}, which is neither {spec['out_net']} nor ground: "
-                                f"not in the formula"))
+                                f"not in the formula (a pin there that only senses: name it in taps)"))
     if not rt_ch or not rb_ch:
         miss = " and ".join(x for x, ok in (("Rt (to " + spec["out_net"] + ")", rt_ch), ("Rb (to ground)", rb_ch)) if not ok)
         f.append(("RAIL-NODIV", f"no {miss} at {spec['ic']}.{spec['pin']} (net {mid})"))
@@ -219,7 +323,7 @@ def evaluate(spec, net, gnd_re, margin_pct=10.0):
     v_lo, v_typ, v_hi = spec["vref"]
     nominal = formula(spec["kind"], v_typ, res["rt_ohm"], res["rb_ohm"], (spec["i"][0] + spec["i"][1]) / 2)
     res["nominal"] = nominal
-    if not 0.3 <= nominal <= 100:
+    if not min(0.3, spec["expect"][0] / 3) <= nominal <= max(100, spec["expect"][2] * 3):
         f.append(("RAIL-IMPLAUSIBLE", f"computed {nominal:.4f} V: check values and units"))
         return res
     axes = [(v_lo, v_hi)] + [(ohm[r] * (1 - tol[r][0] / 100), ohm[r] * (1 + tol[r][0] / 100)) for r in refs]
@@ -231,9 +335,16 @@ def evaluate(spec, net, gnd_re, margin_pct=10.0):
         i = corner[-1] if len(axes) > len(refs) + 1 else 0.0
         v = formula(spec["kind"], corner[0], arm_value(rt_ch, o), arm_value(rb_ch, o), i)
         lo, hi = min(lo, v), max(hi, v)
+    lo, hi = lo * (1 + spec["reg"][0] / 100), hi * (1 + spec["reg"][1] / 100)
+    res["reg"] = spec["reg"]
     res["wc"] = (lo, hi)
     e_lo, _, e_hi = spec["expect"]
     width = e_hi - e_lo
+    if spec["kind"] != "adjust3" and (lo < e_lo or hi > e_hi):
+        t = max(res["tol"].values())
+        fit = ratio_that_fits(spec, t)
+        res["fit"] = (f"Rt/Rb that fits at {t:g} %: " + (f"{fit[0]:.3f} .. {fit[1]:.3f}" if fit else "none") +
+                      f" (now {res['rt_ohm'] / res['rb_ohm']:.3f})")
     if not e_lo <= nominal <= e_hi:
         f.append(("RAIL-VOUT", f"nominal {nominal:.4f} V outside {e_lo:g} .. {e_hi:g} V"))
     elif lo < e_lo or hi > e_hi:
@@ -253,19 +364,18 @@ def evaluate(spec, net, gnd_re, margin_pct=10.0):
     return res
 
 
-def discover(net, declared, gnd_re):
-    """Dividers at FB/VFB/ADJ/COMP pins that no check declares: [(ic, pin, func, mid, rt, rb)]."""
-    out, have_func = [], False
+def discover(net, declared, gnd_re, taps=()):
+    """Dividers at FB/VFB/ADJ/COMP pins that no check declares: [(ic, pin, func, mid, rt, rb)]; those at other pins as text."""
+    out, other, have_func = [], [], False
     for ref, c in sorted(net.comps.items()):
         if ref in net.res:
             continue
         for pin, info in sorted(c["pins"].items()):
             if info["func"]:
                 have_func = True
-            if not FB_FUNC.search(info["func"] or ""):
-                continue
             mid = short(info["net"])
-            ch = [(e, x) for e, x in net.chains(mid) if not any(net.comps[r]["dnp"] for r in x)]
+            arms = net.string(mid, ref, taps, gnd_re.search)[0]
+            ch = [(e, x) for e, x in (arms.items() if arms else net.chains(mid)) if not any(net.comps[r]["dnp"] for r in x)]
             gnd = [x for e, x in ch if gnd_re.search(e)]
             top = [(e, x) for e, x in ch if not gnd_re.search(e)]
             if not gnd or not top:
@@ -277,9 +387,15 @@ def discover(net, declared, gnd_re):
                 continue
             if max(rt, rb) / min(rt, rb) > 1000:
                 continue                       # pull-up or pull-down, not a divider
-            if (ref, pin) not in declared:
+            if (ref, pin) in declared or f"{ref}.{pin}" in taps:
+                continue
+            if not FB_FUNC.search(info["func"] or ""):
+                if len(c["pins"]) > 2:
+                    other.append(f"{ref}.{pin} ({info['func'] or 'no name'}) net {mid}: {fmt_r(rt)} to "
+                                 f"{', '.join(sorted({e for e, _ in top}))}, {fmt_r(rb)} to ground")
+            else:
                 out.append((ref, pin, info["func"], mid, sorted({e for e, _ in top}), rt, rb))
-    return out, have_func
+    return out, other, have_func
 
 
 def fmt_r(v):
@@ -295,7 +411,7 @@ def arm_text(chains, net):
 
 
 def run(net_path, expect_path, do_discover=False, margin_pct=10.0, res_refs=DEF_RES, corrupt=False):
-    comps = load_detail(net_path)
+    """net_path None: the planned dividers of the expectation file (--values)."""
     try:
         doc = json.load(open(expect_path, encoding="utf-8")) if expect_path and os.path.exists(expect_path) else None
     except ValueError as e:
@@ -303,12 +419,21 @@ def run(net_path, expect_path, do_discover=False, margin_pct=10.0, res_refs=DEF_
     if doc is not None and not isinstance(doc.get("checks", None), list):
         raise InputError(f"{expect_path}: needs a 'checks' list")
     gnd_re = re.compile((doc or {}).get("gnd_nets", DEF_GND), re.I)
-    specs = [parse_check(c, i) for i, c in enumerate((doc or {}).get("checks", []))]
+    checks = (doc or {}).get("checks", [])
+    if net_path is None:
+        if not checks:
+            raise InputError(f"--values: no checks in {expect_path}")
+        checks, comps = planned(checks)
+        gnd_re, res_refs = re.compile(DEF_GND, re.I), r"^R[tb]\d+@"
+    else:
+        comps = load_detail(net_path)
+    specs = [parse_check(d, i) for i, c in enumerate(checks) for d in directions(c)]
     if len({s["id"] for s in specs}) != len(specs):
         raise InputError("check ids are not unique")
     net = Net(comps, res_refs)
     results = [evaluate(s, net, gnd_re, margin_pct) for s in specs]
-    disc, have_func = discover(net, {(s["ic"], s["pin"]) for s in specs}, gnd_re) if do_discover else ([], True)
+    disc, other, have_func = discover(net, {(s["ic"], s["pin"]) for s in specs}, gnd_re,
+                                       {t for s in specs for t in s["taps"]}) if do_discover else ([], [], True)
     blind = None
     if corrupt:
         target = next((r for r in results if r["rt"]), None)
@@ -321,7 +446,9 @@ def run(net_path, expect_path, do_discover=False, margin_pct=10.0, res_refs=DEF_
         r2 = evaluate(spec, Net(bad, res_refs), gnd_re, margin_pct)
         blind = not any(rule in ("RAIL-VOUT", "RAIL-BORDER", "RAIL-IMPLAUSIBLE") for rule, _ in r2["findings"])
         target["corrupted"] = ref
-    return {"results": results, "discovered": disc, "have_func": have_func, "blind": blind,
+    return {"results": results, "discovered": disc, "other": other, "have_func": have_func, "blind": blind,
+            "read_as": f"ground: {', '.join(sorted(n for n in net.by_net if gnd_re.search(n))) or 'NONE (gnd_nets)'}; "
+                       f"{len(net.res)} resistors ({res_refs})",
             "expect": expect_path if doc is not None else None}, net
 
 
@@ -339,9 +466,9 @@ def flat_findings(out):
 
 
 def to_schema(rows, net_path, expect_path):
-    from findings import make_finding, rel
+    from findings import PIN_RE, make_finding, rel
     out = []
-    ref = "check_rails.py " + rel(net_path) + (" --expect " + rel(expect_path) if expect_path else "")
+    ref = "check_rails.py " + (rel(net_path) if net_path else "--values") + (" --expect " + rel(expect_path) if expect_path else "")
     seen = {}
     for x in rows:
         calc = x["rule"] in ("RAIL-VOUT", "RAIL-BORDER", "RAIL-MARGIN", "RAIL-IMPLAUSIBLE")
@@ -351,11 +478,11 @@ def to_schema(rows, net_path, expect_path):
         key = x["check"] if x["check"] != "-" else ""
         if seen[k] > 1:                       # e.g. two RAIL-SOURCE lines for one check
             key += f"#{'expect' if 'expect_source' in x['message'] else 'vref'}"
-        out.append(make_finding(rule_id=x["rule"], source="check_rails.py", gate=4, severity=x["severity"],
+        out.append(make_finding(rule_id=x["rule"], source="check_rails.py", gate=4 if net_path else 2, severity=x["severity"],
                                 confidence=conf, summary=x["message"],
                                 evidence=[{"kind": "script_output", "ref": ref, "value": f"{x['rule']} {x['ic']}:{x['pin']}"}],
                                 components=[x["ic"]], nets=[n for n in (x["net"], x["out_net"]) if n],
-                                pins=[f"{x['ic']}:{x['pin']}"], key=key))
+                                pins=[f"{x['ic']}:{x['pin']}"] if PIN_RE.match(f"{x['ic']}:{x['pin']}") else [], key=key))
     return out
 
 
@@ -367,6 +494,10 @@ def report(out, net, margin_pct):
             tols = sorted(set(r["tol"].values()))
             print(f"  Rt = {arm_text(r['rt'], net)} = {fmt_r(r['rt_ohm'])}, Rb = {arm_text(r['rb'], net)} = "
                   f"{fmt_r(r['rb_ohm'])}; {'/'.join(f'{t:g}' for t in tols)} % ({' and '.join(r['tol_src'])})")
+        if r.get("taps"):
+            print(f"  string with other pins at its inner nodes: {', '.join(r['taps'])}, taken as inputs without current")
+        if r.get("reg", (0, 0)) != (0, 0):
+            print(f"  load regulation {r['reg'][0]:+g} .. {r['reg'][1]:+g} % included in the worst case")
         v = r["vref"]
         print(f"  Vref {v[0]:g} / {v[1]:g} / {v[2]:g} V   ({r['vref_source'] or 'no source'})")
         if r["nominal"] is not None:
@@ -374,6 +505,8 @@ def report(out, net, margin_pct):
             print(f"  V nominal {r['nominal']:.4f} V{wc}")
         e = r["expect"]
         print(f"  window {e[0]:g} .. {e[2]:g} V   ({r['expect_source'] or 'no source'})")
+        if r.get("fit"):
+            print(f"  {r['fit']}")
         for rule, msg in r["findings"]:
             print(f"  {rule} {SEV[rule]}: {msg}" + ("  (waived)" if (rule, msg) in out.get("waived", set()) else ""))
         if not r["findings"]:
@@ -388,6 +521,9 @@ def report(out, net, margin_pct):
                   f"Rb {fmt_r(rb)}; no check declared")
         if out["have_func"] and not out["discovered"]:
             print("  every divider at a FB/VFB/ADJ/COMP pin is declared")
+        for x in out["other"]:
+            print(f"  pin name says nothing, threshold or feedback? {x}")
+        print(f"  read as {out['read_as']}")
         print()
     print("| Check | IC.Pin | Rt | Rb | Vref | V nom | V worst case | Window | Margin | Finding |")
     print("|---|---|---|---|---|---|---|---|---|---|")
@@ -497,7 +633,11 @@ def self_test():
     o = go(fixture(), [REF_CHECK], discover_=True)                                   # U5 ADJ divider undeclared
     assert [x[:2] for x in o["discovered"]] == [("U5", "4")], o["discovered"]
     o = go(fixture(), [REF_CHECK, adj], discover_=True)
-    assert not o["discovered"]
+    assert not o["discovered"] and not o["other"] and "ground: GND; 4 resistors" in o["read_as"], o
+    o = go(fixture().replace('"ADJ"', '"SENSE"'), [REF_CHECK], discover_=True)       # planted: a name nobody knows
+    assert not o["discovered"] and "U5.4 (SENSE)" in o["other"][0], o
+    high = dict(REF_CHECK, expect_v={"min": 300, "typ": 320, "max": 340})             # a 320 V rail is not implausible
+    assert not rules(go(fixture(rt="12.6M"), [high])) - {"RAIL-VOUT", "RAIL-BORDER", "RAIL-MARGIN"}
     o = go(fixture(), [REF_CHECK], corrupt=True)
     assert o["blind"] is False, "corruption not detected"                            # negative control
     wide = dict(REF_CHECK, expect_v={"min": 0.5, "typ": 3.3, "max": 50}, expect_source="R-07")
@@ -509,6 +649,77 @@ def self_test():
                   extra_mid=' (node (ref "R30") (pin "1"))',
                   extra_nets='\n  (net (code "7") (name "/DAC") (node (ref "R30") (pin "2")))')
     assert "RAIL-EXTRA" in rules(go(ext, [REF_CHECK]))
+    # one string for two thresholds: R1 VIN-UV, R2 UV-OV, R3 OV-GND, values with tolerance in the text
+    def triple(ov_type="input", r2="8.2k 0.1%"):
+        return ('(export (components ' + "".join(f'(comp (ref "{r}") (value "{v}"))' for r, v in (
+            ("U9", "SWITCH"), ("R1", "100k 0.1%"), ("R2", r2), ("R3", "9.1k/0.1%"), ("C5", "10n"))) + ") (nets " + "".join(
+            f'(net (name "{n}") ' + "".join(f'(node (ref "{r}") (pin "{p}") (pinfunction "{f}") (pintype "{t}"))' for r, p, f, t in x) + ")"
+            for n, x in (("VIN", (("U9", "1", "IN", "power_in"), ("R1", "1", "", "passive"))),
+                         ("UV", (("U9", "2", "UVLO", "input"), ("R1", "2", "", "passive"), ("R2", "1", "", "passive"))),
+                         ("OV", (("U9", "3", "OVP", ov_type), ("R2", "2", "", "passive"), ("R3", "1", "", "passive"), ("C5", "1", "", "passive"))),
+                         ("GND", (("U9", "4", "GND", "power_in"), ("R3", "2", "", "passive"), ("C5", "2", "", "passive"))))) + "))")
+    uv = {"id": "uv", "kind": "threshold", "ic": "U9", "fb_pin": "2", "out_net": "VIN", "vref_source": "p.7", "expect_source": "R-02",
+          "vref_v": {"rising": {"min": 1.18, "typ": 1.2, "max": 1.22}, "falling": {"min": 1.08, "typ": 1.1, "max": 1.12}},
+          "expect_v": {"rising": {"min": 7.8, "max": 8.7}, "falling": {"min": 7.1, "max": 8.0}}}
+    ov = {"id": "ov", "kind": "threshold", "ic": "U9", "fb_pin": "3", "out_net": "VIN", "vref_source": "p.7", "expect_source": "R-02",
+          "vref_v": {"min": 1.18, "typ": 1.2, "max": 1.22}, "expect_v": {"min": 15, "max": 16}}
+    o = go(triple(), [uv, ov], discover_=True)
+    rise, fall, over = o["results"]
+    assert [r["id"] for r in o["results"]] == ["uv rising", "uv falling", "ov"], o["results"]
+    assert abs(rise["nominal"] - 1.2 * 117.3 / 17.3) < 1e-6 and abs(over["nominal"] - 1.2 * 117.3 / 9.1) < 1e-6, (rise, over)
+    assert rise["rb"] == [["R2", "R3"]] and rise["taps"] == ["U9.3"] and set(rise["tol"].values()) == {0.1}, rise
+    assert not rise["findings"] and not fall["findings"] and [r for r, _ in over["findings"]] == ["RAIL-ONEWAY"], o["results"]
+    assert len(go(triple(), [ov], discover_=True)["other"]) == 1                      # the undeclared pin of the string is listed
+    assert "RAIL-VOUT" in rules(go(triple(r2="82k"), [uv]))                             # planted: wrong part in the string
+    assert {"RAIL-NODIV", "RAIL-EXTRA"} <= rules(go(triple("output"), [uv]))              # planted: the inner pin drives
+    assert not rules(go(triple("output"), [dict(uv, taps=["U9.3"])]))                      # declared as sensing
+    stuck = dict(uv, expect_v={"rising": {"min": 7.8, "max": 8.7}, "falling": {"min": 7.8, "max": 8.7}})
+    o = go(triple(), [stuck])
+    assert not rules(o) and "RAIL-VOUT" in rules(o, 1)                                    # planted: trips, releases too low
+    reg = dict(REF_CHECK, r_tol_pct=0.1, load_reg_pct={"min": 0, "max": 2.4}, load_reg_source="p.9")
+    r = go(fixture(), [reg])["results"][0]
+    assert abs(r["wc"][1] - 3.3868 * 1.024) < 1e-3 and "RAIL-BORDER" in {f for f, _ in r["findings"]}, r    # planted: light load
+    assert "RAIL-SOURCE" in rules(go(fixture(), [dict(reg, load_reg_source="")]))
+    for wrong in (dict(uv, expect_v=ov["expect_v"]), dict(uv, kind="feedback"), dict(ov, load_reg_pct=1),
+                  dict(uv, vref_v={"rising": uv["vref_v"]["falling"], "falling": uv["vref_v"]["rising"]})):
+        try:
+            go(triple(), [wrong])
+            raise AssertionError(f"accepted: {wrong}")
+        except InputError:
+            pass
+    for text, ohm in (("82k 0.1%", 82e3), ("4k7", 4700), ("10 kOhm 1%", 1e4), ("10 k", 1e4), ("0R", 0), ("4,7k", 4700), ("100R/1%", 100),
+                      ("0.1", 0.1), ("2M2", 2.2e6), ("1kΩ", 1000), ("33 Ohm", 33)):
+        assert abs(rval(text) - ohm) < 1e-6 * max(ohm, 1), (text, rval(text))
+    assert abs(rval("100n/50V") - 1e-7) < 1e-12 and abs(rval("10uF 25V") - 1e-5) < 1e-10 and abs(rval("22pF") - 22e-12) < 1e-16
+    # --values: planned dividers, no netlist (a 3.3 V rail whose window 1 % parts can never meet)
+    plan = {"id": "3V3", "rt": "68k", "rb": "15k", "vref_v": {"min": 0.581, "typ": 0.596, "max": 0.611},
+            "vref_source": "p.5", "expect_v": {"min": 3.2, "typ": 3.3, "max": 3.45}, "expect_source": "R-03"}
+
+    def go_plan(*checks, **kw):
+        path = os.path.join(d, "plan.json")
+        open(path, "w").write(json.dumps({"checks": list(checks)}))
+        return run(None, path, **kw)[0]["results"], path
+
+    r = go_plan(plan)[0][0]
+    assert tuple(round(x, 3) for x in r["wc"]) == (3.163, 3.437) and rules({"results": [r]}) == {"RAIL-BORDER"}, r
+    assert "at 1 %: none" in r["fit"], r["fit"]
+    r = go_plan(dict(plan, r_tol_pct=0.5))[0][0]
+    assert "RAIL-BORDER" in rules({"results": [r]}) and "4.553 .. 4.600 (now 4.533)" in r["fit"], r
+    r = go_plan(dict(plan, r_tol_pct=0.5, rt="68k+680"))[0][0]                        # series part, ratio 4.579
+    assert rules({"results": [r]}) == {"RAIL-MARGIN"} and "fit" not in r, r
+    two = go_plan(plan, dict(plan, id="1V5", rt="15k", rb="10k", expect_v={"min": 1.4, "max": 1.6}))[0]
+    assert [len(r["rb"]) for r in two] == [1, 1] and not two[1]["findings"], two      # dividers do not mix at GND
+    assert run(None, go_plan(plan)[1], corrupt=True)[0]["blind"] is False
+    for wrong in ({k: v for k, v in plan.items() if k != "rb"}, dict(plan, rt="lots")):  # planted: no value, no number
+        try:
+            go_plan(wrong)
+            raise AssertionError("unusable planned divider accepted")
+        except InputError:
+            pass
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        assert main(["--values", "--expect", go_plan(plan)[1]]) == 1
+        assert main(["--values", "some.kicad_net", "--expect", go_plan(plan)[1]]) == 2
+        assert main(["--values", "--expect", os.path.join(d, "nope.json")]) == 2
     # findings schema and CLI
     np_, ep = os.path.join(d, "net.kicad_net"), os.path.join(d, "rails.json")
     open(np_, "w").write(fixture())
@@ -530,7 +741,9 @@ def self_test():
           "3.2224..3.4436 V; 0.1 % (check or Tolerance property) 3.2767..3.3868 V -> RAIL-MARGIN; swapped Rt/Rb 1.0528 V "
           "-> RAIL-VOUT; parallel 2x200k and series 90k+10k equal 100k; missing Rt -> RAIL-NODIV; vref min > max exits 2; "
           "missing source, DNP arm, extra path, implausible value caught; adjust3 formula; discovery lists the undeclared "
-          "ADJ divider; --corrupt detected and a blind window reported; findings byte-identical")
+          "ADJ divider; --corrupt detected and a blind window reported; findings byte-identical; --values: planned "
+          "68k/15k leaves 3.20..3.45 V at 1 % (no ratio fits) and 0.5 % (4.553 .. 4.600 fits), a missing or "
+          "unreadable value exits 2; a string of three resistors, trip and release, load regulation, value texts")
 
 
 def main(argv):
@@ -558,20 +771,22 @@ def main(argv):
             i += 1
         else:
             pos.append(a); i += 1
-    if len(pos) != 1:
-        print("check_rails: give one netlist", file=sys.stderr)
+    values = "--values" in argv
+    if len(pos) != (0 if values else 1):
+        print("check_rails: give one netlist, or --values without one", file=sys.stderr)
         return 2
+    source = None if values else pos[0]
     from findings import FindingsError, apply_waivers, load_waivers, write_findings
     try:
         margin = float(vals["--margin-pct"])
-        if not os.path.exists(vals["--expect"]) and "--discover" not in argv:
+        if not os.path.exists(vals["--expect"]) and (values or "--discover" not in argv):
             print(f"check_rails: no expectations at {vals['--expect']}; write them from docs/parts/ "
                   f"(or run --discover for the coverage list)", file=sys.stderr)
             return 2
-        out, net = run(pos[0], vals["--expect"], "--discover" in argv, margin, vals["--res-refs"], "--corrupt" in argv)
-        out["discover"] = "--discover" in argv
+        out, net = run(source, vals["--expect"], "--discover" in argv and not values, margin, vals["--res-refs"], "--corrupt" in argv)
+        out["discover"] = "--discover" in argv and not values
         rows = flat_findings(out)
-        schema = to_schema(rows, pos[0], out["expect"])
+        schema = to_schema(rows, source, out["expect"])
         if wpaths:
             ws = []
             for w in wpaths:
@@ -580,7 +795,7 @@ def main(argv):
         waived = {i for i, s in enumerate(schema) if s.get("waived")}
         out["waived"] = {(rows[i]["rule"], rows[i]["message"]) for i in waived}
         if vals["--findings"]:
-            write_findings(vals["--findings"], schema, "check_rails.py", [p for p in (pos[0], out["expect"]) if p])
+            write_findings(vals["--findings"], schema, "check_rails.py", [p for p in (source, out["expect"]) if p])
     except (InputError, FindingsError, OSError, ValueError) as e:
         print(f"check_rails: {e}", file=sys.stderr)
         return 2
