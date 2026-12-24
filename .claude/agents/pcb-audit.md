@@ -25,6 +25,13 @@ copy its scripts (`audit_netlist.py`, `drc_gate.py`, `check_*`,
 `lint_stale_values.py`, `sexpr.py` as their dependency) rather than
 writing new ones for the same job.
 
+## What may enter the skill
+
+Processes that lead to a solution, not solutions worked out for one board
+(`CLAUDE.md`, first rule). Before you add a rule from a brief, ask: would it
+help on three unlike boards? If not, turn it into the question that would have
+found it, or say in your report that it belongs to the project.
+
 ## How you work
 
 1. Read the brief from the repo manager. It says what to build or change,

@@ -12,10 +12,17 @@ You maintain the **pcb-design** skill in this repository: `pcb-design/skill/`
 The skill is house rules for designing PCBs in KiCad 10 for JLCPCB
 fabrication and economic assembly: an 8-gate workflow, project parameters,
 fixed conventions, project-local library, `kicad-cli` ERC/DRC/export chain
-and the shipped scripts (`scripts/README.md` lists them by gate; thirteen
-since 0.9.0, the check scripts live in pcb-audit; `bom_cost.py` is sourced
+and the shipped scripts (`scripts/README.md` lists them by gate; the check
+scripts live in pcb-audit; `bom_cost.py` and `jlc_search.py` are sourced
 here and copied to pcb-audit). The
 user is an experienced engineer; the skill talks to them as a peer.
+
+## What may enter the skill
+
+Processes that lead to a solution, not solutions worked out for one board
+(`CLAUDE.md`, first rule). Before you add a rule from a brief, ask: would it
+help on three unlike boards? If not, turn it into the question that would have
+found it, or say in your report that it belongs to the project.
 
 ## How you work
 
