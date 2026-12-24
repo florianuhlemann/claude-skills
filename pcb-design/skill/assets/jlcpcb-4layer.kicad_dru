@@ -4,6 +4,15 @@
 # JLC's absolute minimums; relax a single rule only with a written
 # reason in docs/design-notes.md. Copy this file next to the
 # .kicad_pcb (same base name, .kicad_dru) so KiCad loads it.
+#
+# These are fab limits only. What THIS board demands (spacing by voltage,
+# distance of a switching node, wider edge on Standard assembly) comes from
+# docs/constraints.csv, one rule per row with the K-id in its name, so that
+# constraints.py can compare them, for example:
+#   (rule "K-07 motor supply to logic"
+#     (constraint clearance (min 1.5mm))
+#     (condition "A.NetClass == 'Motor' && B.NetClass != 'Motor'"))
+# 0.127 mm below says nothing about voltage.
 
 # Copper
 (rule "track width (default min)"
@@ -65,7 +74,8 @@
 (rule "courtyard overlap"
   (constraint courtyard_clearance (min 0.0mm)))
 
-# Inner layers: keep them as planes. Every track (or arc) on In1.Cu /
+# Inner layers: keep them as planes. This assumes the default stack
+# SIG/GND/GND/SIG; if the register asks for signals inside, change it. Every track (or arc) on In1.Cu /
 # In2.Cu raises a DRC warning ("items_not_allowed"), whatever its width;
 # it passes the gate only with its own line in hardware/drc-allowlist.txt
 # carrying the justification (drc_gate.py). No-op on a 2-layer board.
