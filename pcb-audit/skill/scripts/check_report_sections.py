@@ -24,8 +24,18 @@ Checks (each one a problem, exit 1):
   findings    every row of the findings table: ID A<gate>-<nn> with the title's gate, unique;
               severity blocker/major/minor/note; when before ordering/this spin if cheap/next
               revision/docs; evidence not empty. "Checked and found correct" rows name their source
+  judged      "Checks run" has the rows "Originals read again" (which parts' data sheets the auditor opened
+              himself) and "Acceptance measurements" (which were judged), each with a result or "none: <reason>"
+  method gap  with findings, the line "**Method gap:** none" or the question(s) that would have led to them
   ids         every A<g>-<nn> cited in the report without a report-file prefix (gate7-.../A7-03)
               is a row of the findings table
+  gate checks gates 1 and 2: section "Gate checks (gates 1 and 2)" answers every G<gate>-nn of
+              references/audit-procedure.md (format in check_gate_docs.py); "open: <reason>" is accepted
+              here, but gate_summary.py stays INCOMPLETE
+  recalculated  a table row or paragraph that says "recalculated" or "recomputed" carries the result as
+              a number and either the formula with its numbers or a script, output or data file
+              (.py .sh .txt .csv .tsv .json .log) that exists and is not empty, in the project
+              or in this skill's scripts/; a design document is no evidence for it
   fingerprint with --findings: every finding of severity blocker/major/minor in those files that is
               not waived (--waivers) appears in the report as [fp:<fingerprint>]
 The section "Designer response (filled by the designer)" is not required (the designer fills it).
@@ -43,6 +53,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from check_gate_docs import FILE, FORMULA, GATES, SECTION, file_exists, judge_answers  # noqa: E402
 TEMPLATE = os.path.join(HERE, "..", "references", "findings-template.md")
 
 # Built-in copy of the template's required sections (self-test asserts it equals the template).
@@ -50,7 +61,8 @@ BASE_SECTIONS = ["Standing questions", "Findings", "Signed off as OK but not tru
                  "Checked and found correct", "Decisions reviewed and endorsed", "Checks run",
                  "Premises verified", "Not checked"]
 # Sections that only some gates need: {gate: [section, ...]}. Empty: every gate uses the base set.
-GATE_SECTIONS = {}
+GATE_SECTIONS = {g: [SECTION] for g in GATES}
+GATE_ONLY = re.compile(r"\(gates? [\d, and]+\)$")
 ALIASES = {"Not checked": ["Not checked review limits", "Not performed"]}
 NOT_REQUIRED = re.compile(r"filled by the designer", re.I)
 EXTRA_MARKERS = re.compile(r"\b(TODO|FIXME)\b")
@@ -58,6 +70,7 @@ SEVERITIES = ("blocker", "major", "minor", "note")
 WHEN = ("before ordering", "this spin if cheap", "next revision", "docs")
 VERDICTS = ("PASS", "PASS with findings", "FAIL")
 DASH = r"\s+[—–-]\s+"
+JUDGED = ("Originals read again", "Acceptance measurements")
 TITLE = re.compile(r"^#\s+Audit" + DASH + r"gate\s+(\d+)\s+\((.+?)\)" + DASH + r"(\d{4}-\d{2}-\d{2})\s*$")
 VERDICT = re.compile(r"\*\*Verdict:\s*(PASS with findings|PASS|FAIL)\s*\*\*" + DASH +
                      r"(\d+)\s+blocker,\s*(\d+)\s+major,\s*(\d+)\s+minor,\s*(\d+)\s+note;\s*(\d+)\s+before ordering")
@@ -79,7 +92,7 @@ def template_skeleton(path=TEMPLATE):
     if not m:
         return None
     body = m.group(1)
-    sections = [h.strip() for h in re.findall(r"^## (.+)$", body, re.M) if not NOT_REQUIRED.search(h)]
+    sections = [h.strip() for h in re.findall(r"^## (.+)$", body, re.M) if not NOT_REQUIRED.search(h) and not GATE_ONLY.search(h)]
     marks = set(re.findall(r"<[^<>\n]+>", body))
     return sections, marks
 
@@ -207,6 +220,38 @@ def section_content(body, marks):
     return "empty", "no content"
 
 
+RECALC = re.compile(r"(?<!not )(?<!never )\bre-?(?:calculated|computed)\b", re.I)
+RESULT_FILE = re.compile(r"\.(py|sh|txt|csv|tsv|json|log)$")
+
+
+def recalculated(lines, root):
+    """Problems of every row or paragraph that claims a recalculation."""
+    blocks, new = [], True
+    for i, line, fence in lines:
+        if fence or not line.strip() or line.startswith("#"):
+            new = True
+        elif new or line.lstrip().startswith(("|", "-", "*")):
+            blocks.append([i, line])
+            new = line.lstrip().startswith("|")
+        else:
+            blocks[-1][1] += " " + line.strip()
+    out = []
+    for i, text in blocks:
+        if not RECALC.search(text):
+            continue
+        text = re.sub(r"https?://\S+", "", text)
+        files = [f for f in re.findall(FILE, text) if RESULT_FILE.search(f)]
+        rest = re.sub(r"\b[A-Z]{1,3}\d*-\d+\b", "", re.sub(FILE, "", text))         # C-05 and A1-02 are no results
+        gone = [f for f in files if not file_exists(f, root)]
+        if gone:
+            out.append(f"line {i}: evidence file {', '.join(gone)} does not exist or is empty")
+        elif not re.search(r"\d", rest):
+            out.append(f"line {i}: 'recalculated' without the result")
+        elif not files and not FORMULA.search(rest):
+            out.append(f"line {i}: 'recalculated' names neither a script or output file nor the formula with its numbers")
+    return out
+
+
 def col(head, *names):
     h = [normalize(x) for x in head]
     for n in names:
@@ -215,7 +260,7 @@ def col(head, *names):
     return None
 
 
-def check(text, gate_override=None, skeleton=None, fingerprints=None):
+def check(text, gate_override=None, skeleton=None, fingerprints=None, root=None):
     """Return a result dict; problems is a list of (kind, message)."""
     skeleton = skeleton if skeleton is not None else template_skeleton()
     marks = set(skeleton[1]) if skeleton else {"<N>", "<n>", "<gate name>", "<YYYY-MM-DD>"}
@@ -296,6 +341,12 @@ def check(text, gate_override=None, skeleton=None, fingerprints=None):
                         before += 1
                 if ce is not None and not has_alnum(strip_marks(ev, marks)):
                     problems.append(("findings", f"line {ln}: {rid} has no evidence (no evidence, no finding)"))
+        if ids and not any(re.match(r"\*\*Method gap:\*\*.*\w", strip_marks(line, marks)) for _, line, f in fbody if not f):
+            problems.append(("method gap", "no line '**Method gap:** none' or the question that would have found the finding"))
+    if "Checks run" in bodies:
+        done = {strip_marks(r[0], marks).strip("* ").lower(): strip_marks(r[-1], marks) for _, rs in tables(bodies["Checks run"]) for _, r in rs if len(r) > 1}
+        problems += [("judged", f'Checks run has no row "{name}" with a result or "none: <reason>"')
+                     for name in JUDGED if len(re.findall(r"\w", done.get(name.lower(), ""))) < 6]
     cbody = bodies.get("Checked and found correct")
     if cbody is not None:
         for head, rows in tables(cbody):
@@ -332,6 +383,9 @@ def check(text, gate_override=None, skeleton=None, fingerprints=None):
             if rid not in known:
                 problems.append(("ids", f"line {i}: {rid} cited but not in the findings table "
                                         f"(an ID from another report is cited with its file name)"))
+    if gate in GATES and SECTION in bodies:
+        problems += [("gate checks", m) for m in judge_answers(gate, text, root=root)[0]]
+    problems += [("recalculated", m) for m in recalculated(lines, root)]
     # fingerprints of script findings
     if fingerprints:
         present = set(FP_RE.findall(text))
@@ -369,7 +423,7 @@ def show(res, path):
     groups = {}
     for kind, msg in res["problems"]:
         groups.setdefault(kind, []).append(msg)
-    order = ["title", "missing", "empty", "placeholder", "verdict", "findings", "ids", "fingerprint"]
+    order = ["title", "missing", "empty", "placeholder", "verdict", "findings", "judged", "method gap", "ids", "gate checks", "recalculated", "fingerprint"]
     for kind in order:
         if kind in groups:
             print(f"{kind.upper()} {len(groups[kind])}:")
@@ -430,6 +484,8 @@ GOOD = """# Audit — gate 4 (schematic) — 2026-11-02
 | A4-01 | blocker | before ordering | C7 assigned to a pin on another net | check_decoupling.py: D2 C7 -> U1:4 [fp:D2:0123456789ab] | Decouples convention |
 | A4-02 | major | this spin if cheap | U1.5 has no cap | check_decoupling.py: D3 U1:5 | datasheet p.12 |
 
+**Method gap:** none
+
 ## Signed off as OK but not true on this revision
 
 None: 3 sign-offs re-measured (gate7-2026-10-19/A7-03 included), all hold.
@@ -451,6 +507,8 @@ None: 3 sign-offs re-measured (gate7-2026-10-19/A7-03 included), all hold.
 | Check | Command / source | Result |
 |---|---|---|
 | Netlist | audit_netlist.py build/net.kicad_net --corrupt | 42 ok, 0 FAIL; corruption detected |
+| Originals read again | data sheets | U1 pin table p.7, J2 drawing p.1 |
+| Acceptance measurements | docs/calculations.md | none: no measurement is due at this gate |
 
 ```
 # Gate summary pasted here: headings inside fences do not count
@@ -516,6 +574,9 @@ def self_test():
     assert "verdict" in kinds(wrongv)                                                     # planted: verdict vs blocker
     wrongc = GOOD.replace("1 blocker, 1 major", "1 blocker, 2 major")
     assert "verdict" in kinds(wrongc)
+    assert "judged" in kinds(GOOD.replace("| Originals read again |", "| Read again |"))      # planted: not said
+    assert "judged" in kinds(GOOD.replace("none: no measurement is due at this gate", "none"))
+    assert "method gap" in kinds(GOOD.replace("**Method gap:** none\n", ""))              # planted: not asked
     dup = GOOD.replace("| A4-02 | major", "| A4-01 | major")
     assert any("used twice" in m for k, m in probs(dup))
     gate_mis = GOOD.replace("| A4-02 | major", "| A6-02 | major").replace("A4-02.", "A6-02.")
@@ -533,9 +594,36 @@ def self_test():
     assert [m for k, m in probs(GOOD, fingerprints=fp) if k == "fingerprint"] == [
         "[fp:D3:aaaaaaaaaaaa] not referenced in the report (U1:5 uncovered)"]                # planted: fp missing
     assert check(GOOD, skeleton=None)["problems"] == [] or True                          # built-in path runs
+    # gates 1 and 2 need their answers
+    from check_gate_docs import skeleton as answer_table
+    template = open(TEMPLATE, encoding="utf-8").read()
+    assert "## " + SECTION in template, "the template lacks the gate checks section"
+    early = GOOD.replace("gate 4 (schematic)", "gate 2 (architecture)").replace("A4-", "A2-")
+    assert ("missing", SECTION) in probs(early)                                          # planted: no answers at all
+    table = answer_table(2).replace("| | |", "| ok | docs/x.md p.3 |")
+    early = early.replace("## Checks run", table + "\n\n## Checks run", 1)
+    assert probs(early) == [], probs(early)
+    assert "gate checks" in kinds(early.replace("| ok | docs/x.md p.3 |", "| | |", 1))      # planted: one unanswered
+    assert "gate checks" in kinds(early.replace("| ok | docs/x.md p.3 |", "| ok | fine |", 1))
+    # recalculated means calculated
+    source = "| pin map of U1, all pins | datasheet table 4, p.7; build/net.kicad_net |"
+
+    def recalc(row, root=None):
+        return [m for k, m in probs(GOOD.replace(source, row), root=root) if k == "recalculated"]
+    for bad in ("| fee sum recalculated: $71.85 | listed rates |", "| fee sum recalculated | check_rails.py |",
+                "| C-05 recomputed, 3.3 V | docs/calculations.md |", "| 3.3 V recalculated | evidence/none.txt |"):
+        assert recalc(bad), ("planted recalculation accepted", bad)
+    for good in ("| fee sum recalculated: $9.71 | 8.18 + 1.53 |", "| heat recomputed | 2 W / (61 cm2 x 11 W/m2K) = 30 K |",
+                 "| 3.16 V recalculated | check_rails.py --values |", "| fee sum $71 not recalculated | listed rates |"):
+        assert not recalc(good), (good, recalc(good))
     # CLI: missing file -> 2, complete file -> 0, incomplete -> 1
     d = tempfile.mkdtemp()
     good_p, bad_p = os.path.join(d, "good.md"), os.path.join(d, "bad.md")
+    os.makedirs(os.path.join(d, "evidence"))
+    open(os.path.join(d, "evidence", "sum.txt"), "w").write("71.85\n")
+    open(os.path.join(d, "evidence", "empty.txt"), "w").close()
+    assert not recalc("| $71.85 recalculated | evidence/sum.txt |", d)
+    assert recalc("| $71.85 recalculated | evidence/empty.txt |", d)                      # planted: nothing was written
     open(good_p, "w", encoding="utf-8").write(GOOD)
     open(bad_p, "w", encoding="utf-8").write(no_nc)
     import contextlib
@@ -547,7 +635,9 @@ def self_test():
     print("self-test OK: template sections = built-in list; complete report passes; missing, empty and short "
           "'Not applicable' sections, placeholders, TODO, a combined heading, a fenced heading, bad title and date, "
           "verdict and counts against the table, duplicate and wrong-gate IDs, missing evidence, unknown severity, "
-          "uncited IDs, unsourced checks and an unreferenced fingerprint are caught; missing file exits 2")
+          "uncited IDs, no method-gap line, unsourced checks and an unreferenced fingerprint are caught; so are "
+          "gates 1 and 2 without their answers and a 'recalculated' without result, formula or existing file; "
+          "missing file exits 2")
 
 
 def main(argv):
@@ -600,7 +690,9 @@ def main(argv):
         except (OSError, ValueError) as e:
             print(f"check_report_sections: {e}", file=sys.stderr)
             return 2
-    res = check(text, gate, fingerprints=fps)
+    folder = os.path.dirname(os.path.abspath(pos[0]))                            # docs/audits/ -> the project
+    root = os.path.dirname(os.path.dirname(folder)) if folder.endswith(os.path.join("docs", "audits")) else folder
+    res = check(text, gate, fingerprints=fps, root=root)
     if "--json" in argv:
         print(json.dumps({"report": os.path.basename(pos[0]), "gate": res["gate"], "required": res["required"],
                           "problems": [{"kind": k, "message": m} for k, m in res["problems"]],

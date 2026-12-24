@@ -33,8 +33,8 @@ The two skills install separately, so each ships every script it runs. A
 script both need exists in both folders, byte-identical apart from a header
 line naming the source skill; the check scripts (`drc_gate.py`,
 `lint_stale_values.py`) are sourced in `pcb-audit`, infrastructure
-(`sexpr.py`, `kicad_env.sh`) and the cost gate (`bom_cost.py`) in
-`pcb-design`. Whoever changes a shared
+(`sexpr.py`, `kicad_env.sh`) and the parts and cost
+queries (`jlc_search.py`, `bom_cost.py`) in `pcb-design`. Whoever changes a shared
 script briefs the other agent to refresh its copy in the same release;
 `tools/check_shared_copies.py` fails on any drift or on a same-named file
 that is not marked as a copy. The
@@ -44,6 +44,12 @@ skills at once.
 
 ## Rules that apply to every skill
 
+- **Process, not single solutions.** A lesson from a board enters a skill
+  only as a question, a derivation or a step that would also help on three
+  unlike boards (for example a motor power stage, a battery radio sensor, a
+  low-noise amplifier). A fact about one part or one project stays in that
+  project. Every number names what it is derived from and when it does not
+  hold.
 - **No personal data** in anything under a skill folder except the
   copyright line in `LICENSE` and the root README: no names, e-mail
   addresses, project names, board names, customer names, file paths from a

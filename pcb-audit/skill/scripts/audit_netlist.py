@@ -81,8 +81,11 @@ def load_detail(path):
 
 
 def rval(v):
-    """'4k7' / '4.7k' / '10R' / '0.1' -> ohms (also works for F/H strings)."""
-    v = v.strip().replace("Ω", "").replace("ohm", "")
+    """'4k7' / '4.7k' / '10R' / '0.1' / '82k 0.1%' / '10 kOhm' / '100n/50V' -> ohms (also for F/H strings)."""
+    words = re.split(r"[\s/;_]+", v.strip())
+    v = words[0] + (words[1] if len(words) > 1 and re.fullmatch(r"[\d.,]+", words[0])
+                    and re.fullmatch(r"[pnuµmkKM]?(Ω|[oO]hms?|OHM|R|F|H)|[kKM]", words[1]) else "")
+    v = re.sub(r"Ω|ohms?$", "", re.sub(r"(?<=\d),(?=\d)", ".", v), flags=re.I)
     v = re.sub(r"^(\d+)([kKmMR])(\d+)$", lambda m: f"{m.group(1)}.{m.group(3)}{m.group(2)}", v)
     v = v.rstrip("RrFfHh")
     mult = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "m": 1e-3, "k": 1e3, "K": 1e3, "M": 1e6}

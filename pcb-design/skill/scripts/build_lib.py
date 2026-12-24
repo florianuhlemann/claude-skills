@@ -18,13 +18,18 @@
 #                 "Amplifier_Operational": ["LM358"]},
 #   "rename":    {"LM358": {"to": "LM358_ST", "descr": "ST LM358DT dual op-amp, SOIC-8",
 #                           "checked": "pins per ST DS1083 p. 2 = stock LM358 symbol"}},
+#   "own":       {"MYCHIP": {"ref": "U", "descr": "what it is, package", "pins": "lib/mychip-pins.csv", "source": "data sheet rev 1.2, p. 10-14"}},
 #   "power_derived": {"+3V3": {"VBAT": "battery bus", "VSYS": "system rail"}},
 #   "footprints": {"Resistor_SMD": ["R_0603_1608Metric"], "Package_SO": ["SOIC-8_3.9x4.9mm_P1.27mm"]},
 #   "models":    {"SOIC-8_3.9x4.9mm_P1.27mm": {"file": "easyeda/LM358DR_C7950.step",
 #                                              "offset": [0, 0, 0], "rotate": [0, 0, 0],
 #                                              "source": "EasyEDA C7950, z from side render 2026-10-17"}}
 # }
+# own: a box symbol from a pin table, for a part KiCad has no symbol for. CSV: number,name,type,side,unit[,page]; type as KiCad names it
+# (input, output, bidirectional, power_in, power_out, passive, open_collector, tri_state, no_connect ...), side L or R, unit 1.., a row without a
+# number leaves a gap. Above about 40 pins let a script read the table from the data sheet, count the pins and compare it with a second source.
 import copy
+import csv
 import json
 import os
 import re
@@ -101,6 +106,41 @@ def derive_power(sym, pname, descr):
     return d
 
 
+PIN_TYPES = {"input", "output", "bidirectional", "tri_state", "passive", "free", "unspecified", "power_in", "power_out", "open_collector", "open_emitter", "no_connect"}
+
+
+def own_symbol(name, d, folder):
+    """Box symbol from a pin table; exits on a pin twice, an unknown type or side, or a missing source."""
+    if not re.search(r"p\.? ?\d", d.get("source", "")):
+        sys.exit(f"own symbol {name} needs a 'source' with the page of its pin table")
+    with open(os.path.join(folder, d["pins"]), encoding="utf-8-sig", newline="") as f:
+        rows = [{k: (v or "").strip() for k, v in r.items() if k} for r in csv.DictReader(f)]
+    units, seen = {}, set()
+    for i, r in enumerate(rows, 2):
+        if r["side"].upper() not in ("L", "R") or r["number"] and (r["type"] not in PIN_TYPES or not r["name"] or r["number"] in seen):
+            sys.exit(f"{d['pins']} line {i}: side L or R, a name, a KiCad pin type and every number once ({r})")
+        seen.add(r["number"])
+        units.setdefault(int(r["unit"] or 1), {"L": [], "R": []})[r["side"].upper()].append(r)
+    if sorted(units) != list(range(1, len(units) + 1)):
+        sys.exit(f"{d['pins']}: units are numbered 1, 2, 3 ... without a gap")
+    esc = lambda s: s.replace("\\", "\\\\").replace('"', '\\"')  # noqa: E731
+    font = "(effects (font (size 1.27 1.27))"
+    out = [f'(symbol "{name}" (pin_names (offset 1.016)) (exclude_from_sim no) (in_bom yes) (on_board yes)']
+    for k, v, y in (("Reference", d.get("ref", "U"), 5.08), ("Value", name, 2.54), ("Footprint", "", 0), ("Datasheet", "", 0),
+                    ("Description", f"{d.get('descr', '')} (pins: {d['source']})", 0)):
+        out.append(f'(property "{k}" "{esc(v)}" (at 0 {y} 0) {font}{"" if y else " (hide yes)"}))')
+    for u, col in sorted(units.items()):
+        half = max(2, -(-(sum(max([len(r["name"]) for r in c] + [0]) for c in col.values()) * 1.15 + 5) // 5.08)) * 2.54
+        high = max(len(c) for c in col.values())
+        out.append(f'(symbol "{name}_{u}_1" (rectangle (start {-half:g} 2.54) (end {half:g} {-high * 2.54:g}) (stroke (width 0.254) (type default)) (fill (type background)))')
+        for sign, side, angle in ((-1, "L", 0), (1, "R", 180)):
+            for i, r in enumerate(col[side]):
+                if r["number"]:
+                    out.append(f'(pin {r["type"]} line (at {sign * (half + 2.54):g} {-i * 2.54:g} {angle}) (length 2.54) (name "{esc(r["name"])}" {font})) (number "{r["number"]}" {font})))')
+        out.append(")")
+    return parse("\n".join(out) + ")")
+
+
 def build_symbols(m, kicad, lib_dir, symbol_text=None):
     out = [Sym("kicad_symbol_lib"), [Sym("version"), Sym("20241209")],
            [Sym("generator"), "build_lib.py"], [Sym("generator_version"), "1"]]
@@ -119,6 +159,8 @@ def build_symbols(m, kicad, lib_dir, symbol_text=None):
             out.append(s)
             for pname, descr in m.get("power_derived", {}).get(n, {}).items():
                 out.append(derive_power(s, pname, descr))
+    for n, d in m.get("own", {}).items():
+        out.append(own_symbol(n, d, os.path.dirname(os.path.abspath(lib_dir))))
     os.makedirs(lib_dir, exist_ok=True)
     with open(os.path.join(lib_dir, f"{m['name']}.kicad_sym"), "w", encoding="utf-8") as f:
         f.write(dump(out) + "\n")
@@ -224,8 +266,29 @@ def self_test():
     fp = '(footprint "X" (layer "F.Cu")\n\t(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu"))\n\t(model "${KICAD9_3DMODEL_DIR}/A.3dshapes/old.step"\n\t\t(offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))\n)\n'
     out = attach_model(fp, "easyeda/new.step", [1, 2, 3], [0, 0, 90])
     assert "old.step" not in out and "easyeda/new.step" in out and "(xyz 1 2 3)" in out and out.count("(model ") == 1, out
+    table = "number,name,type,side,unit,page\n1,VDD,power_in,L,1,p.4\n,,,L,1,\n2,~{RST},input,L,1,p.4\n3,OUT,output,R,1,p.4\n4,B,input,L,2,p.5\n"
+    own = {"name": "t3", "own": {"CHIP": {"ref": "U", "descr": 'a 1" chip', "pins": "pins.csv", "source": "rev 1, p. 4"}}}
+
+    def make(text, m=own):
+        open(os.path.join(tmp, "pins.csv"), "w", encoding="utf-8").write(text)
+        return build_symbols(m, None, os.path.join(tmp, "lib"))
+    assert make(table) == ["CHIP"]
+    got = parse(open(os.path.join(tmp, "lib", "t3.kicad_sym"), encoding="utf-8").read())
+    pins = [[(str(first(p, "number")[1]), float(first(p, "at")[2])) for p in find(u, "pin")] for u in find(find(got, "symbol")[0], "symbol")]
+    assert pins == [[("1", 0.0), ("2", -5.08), ("3", 0.0)], [("4", 0.0)]], pins
+    for bad in (table + "1,X,input,L,1,\n", table.replace("output", "ouput"), table.replace(",R,", ",X,"), table.replace(",2,p.5", ",3,p.5")):
+        try:
+            make(bad)
+        except SystemExit:
+            continue
+        raise AssertionError("a bad pin table was accepted")
+    try:
+        make(table, {"name": "t3", "own": {"CHIP": {"pins": "pins.csv", "source": "somewhere"}}})
+        raise AssertionError("an own symbol without a page was accepted")
+    except SystemExit:
+        pass
     shutil.rmtree(tmp)
-    print("self-test OK: extends resolved, rename + derived description, unchecked rename refused, model replaced")
+    print("self-test OK: extends resolved, rename + derived description, unchecked rename refused, model replaced; own symbol from a pin table, five bad ones refused")
 
 
 def main(argv):

@@ -8,8 +8,10 @@ Each skill lives in its own folder with a short README, a ready-to-upload `.skil
 
 | Skill | What it does |
 |---|---|
-| [pcb-design](pcb-design/) | Gated workflow for designing PCBs in KiCad 10 for JLCPCB fabrication and assembly, with design rules, LCSC sourcing, checklists and `kicad-cli` scripts. |
-| [pcb-audit](pcb-audit/) | Independent audit of an existing KiCad 10 project, stand-alone or at each gate of pcb-design: netlist pin by pin, decoupling assignment, layout lints, DRC allowlist, production files, with findings and a verdict per gate. |
+| [pcb-design](pcb-design/) | Gated workflow for designing PCBs in KiCad 10 for JLCPCB fabrication and assembly. Derives what a board demands (risks first, the same questions to every net and part, one register with sources), then parts, schematic, layout and production files with scripts. |
+| [pcb-audit](pcb-audit/) | Independent audit of an existing KiCad 10 project, stand-alone or at each gate of pcb-design: missing demands first, then netlist pin by pin, decoupling assignment, layout lints, DRC allowlist, production files, with findings and a verdict per gate. |
+
+Both are at version 1.0.0 and belong together. Each README says what has been proven and what has not: no board made with this version has been built yet.
 
 ## Install
 

@@ -14,7 +14,8 @@
   b.zones       [Zone] net, layers, outlines, fills {layer: [(pts, island)]}, filled, keepout
   b.edges       [Edge] Edge.Cuts primitives (board and footprint graphics) as point lists
   b.copper      copper layers in stack order; b.stackup, b.finish, b.aux_origin, b.setup
-Walkers on the track graph (zones are ignored on purpose: a zone is not a route):
+Walkers on the track graph (zones are ignored on purpose: a zone is not a route). Two tracks of a net join
+when an end of one lies inside the other's copper on the same layer (joint, tracks_join):
   track_path(start, goal, pads, segs, vias) -> 'track' | 'via' | 'none'      (check_decoupling D5)
   route(starts, goals, pads, segs, vias, allow_vias=True) -> Route or None   (net_path, check_decoupling)
   NetGraph(net, pads, segs, vias).route(...) / .reach_vias(starts)            (one graph, many queries)
@@ -483,6 +484,31 @@ def via_on(via, layer):
     return "F.Cu" in layers and "B.Cu" in layers   # through via spans every copper layer
 
 
+def joint(p, seg):
+    """Offset of a track end `p` from the centre line of `seg` when the end lies inside that track's copper
+    (within half its width), else None. The joining track's end is round, so the two then overlap by at least
+    half its width: gaps and edges that only graze are no joint (KiCad joins on any contact, so a graze passes
+    DRC and is still reported here). An arc is walked as two chords: away from their ends the half width is
+    cut by the chord's height, so an end that misses the copper inside the bow is not joined."""
+    reach = max(seg[4] / 2, TOL) + 1e-6
+    d = point_seg_dist(p[0], p[1], seg[0], seg[1])
+    if len(seg) > 6 and seg[6] == "arc" and min(math.dist(p, seg[0]), math.dist(p, seg[1])) > reach:
+        chord = math.dist(seg[0], seg[1])
+        reach -= math.sqrt(max(0.0, 3 * chord * (seg[5] - chord) / 8))
+    return d if d <= reach else None
+
+
+def tracks_join(s, o):
+    """Two tracks of one net are one piece of copper: same layer, an end of one inside the other (joint)."""
+    return s[2] == o[2] and (joint(s[0], o) is not None or joint(s[1], o) is not None
+                             or joint(o[0], s) is not None or joint(o[1], s) is not None)
+
+
+def via_touches(via, seg):
+    """The centre line of `seg` runs into the via's pad (on a layer the via spans)."""
+    return via_on(via, seg[2]) and point_seg_dist(via[0][0], via[0][1], seg[0], seg[1]) <= via[1] + TOL
+
+
 def track_path(start, goal, pads, segs, vias):
     """Follow tracks from pad `start` on its net; 'track' if `goal` is reached without passing a via,
     'via' if a via blocked every track route that would have continued, 'none' if no track route exists."""
@@ -491,12 +517,6 @@ def track_path(start, goal, pads, segs, vias):
     other_pads = [p for p in pads if p.net == net and p is not start and p is not goal]
     blocking = [v for v in vias if v[2] == net and not goal.contains(v[0][0], v[0][1], v[1])
                 and not start.contains(v[0][0], v[0][1])]   # via in the pin pad: noted by the auditor, not a block
-
-    def touches(seg, pt):
-        return point_seg_dist(pt[0], pt[1], seg[0], seg[1]) <= TOL
-
-    def via_hit(seg):
-        return [v for v in blocking if via_on(v, seg[2]) and point_seg_dist(v[0][0], v[0][1], seg[0], seg[1]) <= v[1] + TOL]
 
     seen, queue, via_seen = set(), [], False
     for i, s in enumerate(S):
@@ -507,7 +527,7 @@ def track_path(start, goal, pads, segs, vias):
     while queue:
         i = queue.pop()
         s = S[i]
-        if via_hit(s):
+        if any(via_touches(v, s) for v in blocking):
             via_seen = True
             continue
         for e in (s[0], s[1]):
@@ -517,8 +537,7 @@ def track_path(start, goal, pads, segs, vias):
         for j, o in enumerate(S):
             if j in seen:
                 continue
-            same_layer = o[2] == s[2]
-            joined = same_layer and (touches(o, s[0]) or touches(o, s[1]) or touches(s, o[0]) or touches(s, o[1]))
+            joined = tracks_join(s, o)
             if not joined:
                 joined = any(p.on(o[2]) and (p.contains(*o[0]) or p.contains(*o[1])) for p in hubs)
             if joined:
@@ -527,7 +546,8 @@ def track_path(start, goal, pads, segs, vias):
 
 
 class NetGraph:
-    """Track graph of one net: segment pieces (split at T-joins and vias), vias (one node per layer,
+    """Track graph of one net: segment pieces (split at joints and vias; tracks join by copper overlap as in
+    tracks_join, a joint off the centre line costs its offset as length), vias (one node per layer,
     joined at a cost of one via), pads (one node per layer; plated holes join their layers for free).
     Zones are not part of it. Build once per net, query many times."""
 
@@ -541,21 +561,36 @@ class NetGraph:
         by_layer, cell = defaultdict(list), 1.0
         for i, s in enumerate(S):
             by_layer[s[2]].append(i)
-        for layer, idx in by_layer.items():     # split points: T-joins of other ends, via centres on a segment
+        passing, via_cuts = [], defaultdict(list)   # vias a track runs through without ending there
+        links = []                              # (layer, track end, point on the other centre line, offset, width)
+        for layer, idx in by_layer.items():     # split points: other tracks' ends in this copper, vias on it
+            here = [v for v in self.V if via_on(v, layer)]
             buckets = defaultdict(list)
-            for e in [S[i][k] for i in idx for k in (0, 1)] + [v[0] for v in self.V if via_on(v, layer)]:
-                buckets[(int(e[0] // cell), int(e[1] // cell))].append(e)
+            for e, v in [(e, None) for e in {S[i][k] for i in idx for k in (0, 1)}] + [(v[0], v) for v in here]:
+                buckets[(int(e[0] // cell), int(e[1] // cell))].append((e, v))
+            r_max = max([v[1] for v in here], default=0.0)
             for i in idx:
                 a, b_ = S[i][0], S[i][1]
-                near = [e for gx in range(int((min(a[0], b_[0]) - TOL) // cell), int((max(a[0], b_[0]) + TOL) // cell) + 1)
-                        for gy in range(int((min(a[1], b_[1]) - TOL) // cell), int((max(a[1], b_[1]) + TOL) // cell) + 1)
-                        for e in buckets.get((gx, gy), ())]
+                m = max(S[i].width / 2, r_max) + 2 * TOL
+                near = [x for gx in range(int((min(a[0], b_[0]) - m) // cell), int((max(a[0], b_[0]) + m) // cell) + 1)
+                        for gy in range(int((min(a[1], b_[1]) - m) // cell), int((max(a[1], b_[1]) + m) // cell) + 1)
+                        for x in buckets.get((gx, gy), ())]
                 eps = TOL / max(S[i].length, 1e-9)
-                for e in near:
-                    if point_seg_dist(e[0], e[1], a, b_) <= TOL:
-                        t = seg_param(e[0], e[1], a, b_)
-                        if eps < t < 1 - eps:
-                            cuts[i].append(t)
+                for e, v in near:
+                    d = joint(e, S[i]) if v is None else (0.0 if via_touches(v, S[i]) else None)
+                    if d is None:
+                        continue
+                    t = seg_param(e[0], e[1], a, b_)
+                    t = 0.0 if t <= eps else 1.0 if t >= 1 - eps else round(t, 9)
+                    if v is not None and point_seg_dist(e[0], e[1], a, b_) > TOL \
+                            and min(math.dist(e, a), math.dist(e, b_)) <= v[1] + TOL:
+                        continue                # the track ends in this via: no second joint
+                    cuts[i].append(t)
+                    q = (a[0] + t * (b_[0] - a[0]), a[1] + t * (b_[1] - a[1]))
+                    if v is not None:
+                        passing.append((v, layer, q))
+                    elif d > TOL:
+                        links.append((layer, e, q, d, S[i].width))
         fine = defaultdict(list)
 
         def node(layer, p):
@@ -570,12 +605,23 @@ class NetGraph:
             return len(self.coords) - 1
 
         for i, s in enumerate(S):
-            ts = sorted(set(round(t, 9) for t in cuts[i]))
+            ts = sorted(set(cuts[i]))
             pts = [(s[0][0] + t * (s[1][0] - s[0][0]), s[0][1] + t * (s[1][1] - s[0][1])) for t in ts]
             for k in range(len(ts) - 1):
                 self._edge(node(s[2], pts[k]), node(s[2], pts[k + 1]), s.length * (ts[k + 1] - ts[k]), 0, ("seg", s[2]))
+        joints = []
+        for layer, e, q, d, w in links:         # tracks that already meet here on their centre lines keep that length
+            u, v = node(layer, e), node(layer, q)
+            if u != v and not self._near(u, v, d + 2 * w):
+                joints.append((u, v, d, layer))
+        for u, v, d, layer in joints:
+            self._edge(u, v, d, 0, ("seg", layer))
+        for v, layer, q in passing:
+            via_cuts[(id(v), layer)].append(node(layer, q))
+        ends = sorted({node(s[2], e) for s in S for e in (s[0], s[1])})
         coarse = defaultdict(list)
-        for nid, (layer, p) in enumerate(self.coords):
+        for nid in ends:                        # pads and vias are entered at track ends, as in track_path
+            layer, p = self.coords[nid]
             coarse[(layer, int(p[0] // cell), int(p[1] // cell))].append(nid)
 
         def around(layer, x0, y0, x1, y1):
@@ -592,6 +638,7 @@ class NetGraph:
                 if not via_on(v, L):
                     continue
                 hits = [n for n in around(L, vx - r, vy - r, vx + r, vy + r) if math.dist(self.coords[n][1], v[0]) <= r]
+                hits = sorted(set(hits + via_cuts[(id(v), L)]))
                 if hits:
                     vn = self._virtual(("via", vi, L), L, v[0])
                     self.via_nodes[vi].append(vn)
@@ -624,6 +671,21 @@ class NetGraph:
     def _edge(self, u, v, length, via, label):
         self.adj[u].append((v, length, via, label))
         self.adj[v].append((u, length, via, label))
+
+    def _near(self, u, v, limit):
+        """Whether v is within `limit` mm of u along the edges so far."""
+        dist, heap = {u: 0.0}, [(0.0, u)]
+        while heap:
+            d, n = heapq.heappop(heap)
+            if n == v:
+                return True
+            if d > dist[n]:
+                continue
+            for o, L, _, _ in self.adj[n]:
+                if d + L <= limit and d + L < dist.get(o, math.inf):
+                    dist[o] = d + L
+                    heapq.heappush(heap, (d + L, o))
+        return False
 
     def _virtual(self, key, layer, p):
         if key not in self.hub:
@@ -769,9 +831,40 @@ def self_test():
     stub_end = Pad("TP", "1", 23, 25, 0.5, 0.5, 0, "circle", "/A", ["F.Cu"])
     t2 = route([p1], [stub_end], b.pads + [stub_end], b.segs, b.vias)
     assert t2 and abs(t2.length - 7.0) < 1e-3, t2
+    # joints by copper overlap: both walkers agree on every case. Pads at (0,0) and (10,0), tracks 0.25 wide
+    pa, pb = (Pad(r_, "1", x, 0, 0.6, 0.6, 0, "rect", "/J", ["F.Cu"]) for r_, x in (("PA", 0), ("PB", 10)))
+
+    def sg(ax, ay, bx, by, w=0.25, layer="F.Cu", net="/J"):
+        return Seg((ax, ay), (bx, by), layer, net, w, math.hypot(bx - ax, by - ay), "segment")
+    left, v5 = sg(0, 0, 5, 0), Via((5, 0), 0.3, "/J", ["F.Cu", "B.Cu"], 0.3, "through")
+    for name, tracks, vs, want, length in (
+            ("ends offset by 0.03", [left, sg(5, 0.03, 10, 0)], [], "track", 10.03),
+            ("ends offset by 0.1", [left, sg(5, 0.1, 10, 0)], [], "track", 10.1),
+            ("side joint 0.1 off the centre line", [sg(0, 0, 6, 0), sg(5, 0.1, 5, 2), sg(5, 2, 10, 0)], [], "track", 12.385),
+            ("end in a wide track", [sg(0, 0, 5, 0, 1.0), sg(5.4, 0.2, 10, 0)], [], "track", 10.052),
+            ("wide track's end over a narrow end", [left, sg(5.4, 0, 10, 0, 1.0)], [], "track", 10.0),
+            ("gap of 0.05", [left, sg(5.3, 0, 10, 0)], [], "none", None),
+            ("graze, 0.01 of overlap", [left, sg(5.24, 0, 10, 0)], [], "none", None),
+            ("passing beside the end", [left, sg(4, 0.3, 10, 0.3), sg(10, 0.3, 10, 0)], [], "none", None),
+            ("other layer", [left, sg(5, 0, 10, 0, layer="B.Cu")], [], "none", None),
+            ("other net", [left, sg(5, 0.03, 9, 0.03, net="/K"), sg(9, 0.03, 10, 0)], [], "none", None),
+            ("only through a via", [left, sg(5, 0, 10, 0)], [v5], "via", 10.0),
+            ("via under an offset joint", [left, sg(5, 0.05, 10, 0)], [v5], "via", 10.0),
+            ("via beside the centre line of a passing track", [sg(0, 0.2, 10, 0.2)], [v5], "via", 10.0)):
+        assert track_path(pa, pb, [pa, pb], tracks, vs) == want, (name, track_path(pa, pb, [pa, pb], tracks, vs))
+        got = route([pa], [pb], [pa, pb], tracks, vs)
+        assert (got is None) == (length is None) and (got is None or abs(got.length - length) < 0.005), (name, got)
+    side = NetGraph("/J", [pa], [sg(0, 0.2, 10, 0.2)], [v5]).reach_vias([pa])
+    assert side == {0: (5.0, 0)}, side                                                # off-centre via is reached
+    bow = [Seg((10, 0), (8.5355, 3.5355), "F.Cu", "/J", 0.25, 5 * math.pi / 4, "arc")]      # r = 5, chord height 0.38
+    assert joint((9.268, 1.768), bow[0]) is None and joint((10, 0.0), bow[0]) is not None, "end inside the bow"
+    zig = [sg(0, 0, 5, 0, 0.5), sg(5, 0, 5, 0.2, 0.5), sg(5, 0.2, 10, 0, 0.5)]              # joined on centre lines
+    assert abs(route([pa], [pb], [pa, pb], zig, []).length - 10.204) < 0.005, "corners are not cut"
     shutil.rmtree(d, ignore_errors=True)
     print("self-test OK: both net forms, rotated pads, custom pad primitives, arc length, outline bbox, "
-          "route through an arc and a THT pad, two-via route refused when vias are not allowed, T-join")
+          "route through an arc and a THT pad, two-via route refused when vias are not allowed, T-join; "
+          "offset ends and side joints join by copper overlap in both walkers, a gap, a graze, a track passing beside, "
+          "another layer or net do not, a via between two tracks is still a via")
 
 
 if __name__ == "__main__":

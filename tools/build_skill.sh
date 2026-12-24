@@ -14,4 +14,4 @@ find "$stage" -name '.DS_Store' -delete
 out="$root/$skill/$skill.skill"
 rm -f "$out"
 ( cd "$stage" && zip -qrX "$out" "$skill" )
-echo "$out: $(unzip -l "$out" | tail -1 | awk '{print $2}') files, $(stat -c %s "$out") bytes"
+echo "$out: $(unzip -l "$out" | tail -1 | awk '{print $2}') files, $(wc -c < "$out" | tr -d " ") bytes"

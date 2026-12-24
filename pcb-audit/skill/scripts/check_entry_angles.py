@@ -246,8 +246,8 @@ def analyse(tree, two_pin_max=45.0, ic_max=15.0, ignore_refs=r"^(H|MH|FID)\d*$",
     return checked, findings
 
 
-def report(checked, findings):
-    print(f"footprints checked: {checked}; findings: {len(findings)}")
+def report(checked, findings, basis=""):
+    print(f"footprints checked: {checked}; findings: {len(findings)}{basis}")
     if findings:
         print(f"{'Rule':<5}{'Ref':<7}{'Pad':<5}{'Net':<18}Detail")
         for rule, ref, pad, net, detail, _ in findings:
@@ -334,7 +334,8 @@ def main(argv):
     with open(argv[0], encoding="utf-8") as fh:
         tree = parse(fh.read())
     checked, findings = analyse(tree, opts["--two-pin-max"], opts["--ic-max"], opts["--ignore-refs"], opts["--ignore-net"])
-    report(checked, findings)
+    report(checked, findings, f" (house taste: two-pin {opts['--two-pin-max']:g} deg, other {opts['--ic-max']:g} deg; not judged: "
+           f"refs {opts['--ignore-refs']}, nets {opts['--ignore-net']}, {len(children(tree, 'arc'))} track arcs)")
     return 1 if ("--strict" in argv and findings) else 0
 
 

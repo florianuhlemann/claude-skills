@@ -1,173 +1,133 @@
 # Calculations — template and standard set
 
-Every calculation in a project goes into `docs/calculations.md` using
-this entry format. Numbers without a source are opinions; opinions do
-not go into a BOM.
+Every calculation goes into `docs/calculations.md` in this format, named `C-nn`;
+its limit goes into `docs/constraints.csv` with the entry as source. `method.md`
+section 3 names the relation for each question; this file holds the ones that
+need more than one line, `domain-notes.md` those of single fields.
 
 ## Entry template
 
 ```markdown
-### C-07 LDO dissipation, U3 (AP2112K-3.3)
+### C-07 Regulator dissipation, U3
 
-**Purpose:** verify U3 stays within rating at worst case.
+**Purpose:** verify U3 stays within rating at worst case (K-12).
 **Formula:** P = (Vin − Vout) · Iout ; Tj = Ta + P · RθJA
 **Inputs:**
-- Vin max = 5.25 V (USB VBUS spec, docs/requirements.md §3)
+- Vin max = 5.25 V (interface standard, docs/requirements.md §3)
 - Iout max = 180 mA (power-budget table, rail +3V3 peak)
-- RθJA = 250 K/W (AP2112 datasheet p.5, SOT-23-5, JEDEC board)
-- Ta = 60 °C (skill default: inside-enclosure worst case)
-**Result:** P = 1.95 V · 0.18 A = 0.351 W → Tj = 60 + 88 = 148 °C
-**Margin:** Tj max 125 °C → **FAIL** by 23 K.
-**Decision:** switch to buck (TPS62840) or add copper/thermal vias and
-re-check with RθJA ≈ 150 K/W → Tj = 113 °C, 12 K margin → acceptable
-only with the copper area; preferred: buck. → see C-08.
+- RθJA = 250 K/W (data sheet p.5, SOT-23-5, JEDEC board)
+- Ta = `calc_ambient` = 85 °C (lowest maximum in the parts table, set by U1)
+**Result:** P = 1.95 V · 0.18 A = 0.351 W → Tj = 85 + 88 = 173 °C
+**Margin:** Tj max 125 °C → **FAIL** by 48 K.
+**Decision:** copper alone does not do it (RθJA ≈ 150 K/W → Tj = 138 °C);
+switch to a buck converter → see C-08.
 ```
 
-Numbering `C-nn`, referenced from schematic notes and design notes.
-A failing calculation is kept in the file with its decision — it
-documents why the design is what it is.
+A failing calculation is kept with its decision, under a heading that ends in
+"(history)": the stale-value check then leaves its old numbers alone.
 
-## Rules learned the hard way
+## Rules for every calculation
 
 - **Every thermal figure names its copper condition.** R_θJA is a
-  property of the test board, not the part: write "R_θJA = 42 K/W
-  (JEDEC 2s2p, 4L, 2 oz, 1 in²)" and then either reproduce that copper
-  or recompute with a 1 oz / 2L / actual-area value (vendor app notes,
-  or a thermal estimate from copper area). Tj at stall decides, not Tj
-  at nominal.
-- **Every error term has a sign.** DC-bias of a timing cap shortens or
-  lengthens — derive which; bias current pulls up or down; hysteresis
-  is the datasheet's value for the fitted vendor.
+  property of the test board, not the part: write "42 K/W (JEDEC 2s2p, 4L,
+  2 oz, 1 in²)", then reproduce that copper or recompute for this one (maker's
+  note, copper area). The worst state decides (stall, short, highest input), not the nominal one.
+- **Every error term has a sign.** Derive which way DC bias, input current
+  and hysteresis move the result; take the fitted maker's value.
+- **A limit comes from the maker's guaranteed column.** Typical, or a
+  value at 25 °C only, gets an added share with its source; a distributor's record is none.
+- **Leakage at the hottest point**: sum every diode, clamp, switch and
+  capacitor on a node, times its resistance, against its error (`error`). The
+  leakage of silicon roughly doubles every 10 K (rule of thumb), so a figure at
+  25 °C alone is no answer; Schottky types first.
+- **Series string**: voltage and power of **each** part at the tolerance that
+  loads it most, against its own rating; the number of parts follows.
+- **Ambient** in a data sheet formula (junction temperature, derating of
+  resistor, fuse, capacitor) is **`calc_ambient`, the board's own upper limit**
+  from the parts table (`gates-1-2.md`). No assumed temperature of
+  surroundings, case or airflow. If that limit changes, recompute.
+- **A heat source gives the air temperature it holds at**, not a verdict:
+  T_air,max = T_limit − P · (R_th junction–case + interface + sink), every term
+  with page and condition (airflow the sink's figure needs, one or several
+  sources on it). The result is a row of the temperature range. If the power
+  varies: curve P(T_air) = (T_limit − T_air)/ΣR_th and the fold-back that keeps to
+  it. Pulses: transient thermal curve and safe operating area for that length.
 - **Fuses are checked on the time-current curve** against each fault
   current they are claimed to cover, and against the legitimate peak
-  (stall, inrush) for nuisance trips. A 40 A fuse does not "cover" a
-  10–20 A shorted FET.
-- **Indicators are calculated for the fault they exist for** (open
-  load, blown fuse): V_F of the actual LED colour, amplifier gain,
-  threshold — "lit" and "dark" are numbers.
+  (stall, inrush) for nuisance trips.
 - **Per-resistor power** in the worst *held* state (button pressed,
-  fault present), vs. the package rating derated at `calc_ambient`.
-- **Absolute maximum of every pin, in every supply state.** An enable
-  divider met its switching thresholds, passed the reviews and put 6.5 V on
-  a 6 V pin at the normal bus voltage. Table below.
-- **Power-path resistance from the real fills**, including thermal
-  reliefs and the last millimetres into the pins; a centreline estimate
-  of 2.1 mΩ was 3.4 mΩ when solved on the fill, and the pin thread was
-  the worst part of it.
+  fault present), against the rating derated at `calc_ambient`.
+- **Absolute maximum of every pin, in every supply state**: table below.
+  A divider that meets its thresholds can still pass the pin's limit.
+- **Resistance from the real fills**, not from a centreline.
 
-## Standard assumptions (skill defaults)
-
-- Ambient for thermal calcs: **+60 °C** (board inside an enclosure in
-  the sun). Override per project in `requirements.md`.
-- Component ratings: industrial, −40 … +85 °C.
-- Derating targets: capacitors ≤ 50 % of rated voltage (ceramic DC
-  bias!), resistors ≤ 50 % of rated power, semiconductors Tj ≤ 80 %
-  of max, inductors Isat ≥ 1.3 × peak current.
-- Supply tolerances: USB VBUS 4.75–5.25 V; LiFePO4 cell 2.5–3.65 V
-  (nominal 3.2 V); Li-ion 3.0–4.2 V.
+**Derating targets** are house taste, used where the data sheet gives no
+curve: capacitors ≤ 50 % of rated voltage, resistors ≤ 50 % of rated power (half the
+self-heating), semiconductors T_j ≤ 80 % of maximum, inductors I_sat ≥ 1.3 ×
+peak. What counts is the derived number: effective capacitance, junction and
+winding temperature. They do not hold for safety distances or lifetime.
 
 ## Standard calculations (do the ones that apply)
 
-**Regulator dissipation & headroom** — as above. For bucks: efficiency
-from the datasheet curve at the actual load, inductor ripple current
-ΔI = (Vin − Vout)·D / (f·L), Isat ≥ Iout + ΔI/2 with margin.
+- **Trace width** — IPC-2221: I = k · ΔT^0.44 · A^0.725 (k = 0.048 outer,
+  0.024 inner layer, A in mil², ΔT in K). ΔT = 10 K is house taste; take less
+  next to a sensitive part, more only with the heat path calculated. Holds for a single track in still
+  air, not for a neck in a pour. A 0.3 mm via with 20 µm plating carries about 1 A by the same formula.
+- **Path resistance** — R = ρ·L/(w·t), ρ_Cu = 1.72e-8 Ω·m, 1 oz ≈ 35 µm, plus
+  vias, contacts, cable; against the source's own resistance and the allowed
+  drop. The net class per segment follows from this, not from the narrowest pad.
+- **All capacitance on a rail** — the loads' own capacitors count: the sum after
+  DC bias lies between the regulator's minimum and maximum.
+- **Threshold** — trip and release, each min/max, against the lowest and the
+  highest supply; hysteresis above ripple and load step.
+- **Bulk capacitance** — C ≥ I·Δt / ΔV for the load step and
+  C ≥ I_ripple / (2π·f·ΔV) for ripple; then the ceramic's DC-bias curve. State
+  the effective value: a small case can lose more than half.
+- **Decoupling distance** — allowed inductance L = ΔV·Δt/ΔI, minus the
+  capacitor's and the package's own; the rest divided by about 1 nH/mm (thin track,
+  no plane below) or 0.3–0.5 nH/mm (wide, plane 0.2 mm below) is the length out and back.
+- **Pull-ups** — open drain: R_min = (V_dd − V_OL)/I_OL, R_max = t_r /
+  (0.8473 · C_bus); choose inside the window.
+- **Crystal load** — C1 = C2 = 2·(C_L − C_stray) with the capacitance the chip's
+  data sheet gives for its pins (3–5 pF in total is an ASSUMPTION where it gives
+  none); ESR,max and drive level of the crystal against the chip's limits.
+- **Fuse** — hold current ≥ maximum continuous current at `calc_ambient` with
+  the maker's table (1.25 × where there is none: house taste), trip current
+  below the rating of wire, contacts and tracks; voltage and breaking current **for
+  DC**, fuse and holder.
+- **Impedance** — the fab's calculator for the stack at order time; the target
+  from the interface standard; record width, gap, reference layer.
 
-**Trace width vs. current** — IPC-2221 for external layers:
-I = k · ΔT^0.44 · A^0.725 (k = 0.048 external, 0.024 internal, A in
-mil², ΔT in K). Use ΔT = 10 K at Ta = 60 °C. Document width, copper
-weight and layer. For pours, state the narrowest neck.
+## Before the netlist (gate 2)
 
-**Bulk capacitance** — C ≥ I·Δt / ΔV for the load step and
-C ≥ Iripple / (2π·f·ΔV) for switching ripple; then **derate ceramics**
-for DC bias from the manufacturer's curve (a 10 µF 0603 X5R at 5 V can
-be 3–4 µF). State effective capacitance.
+**Which protection acts first** — table per fault: source current into a
+short (ask; if unknown, give the current above which the answer turns) ·
+melting time and I²t of the one-shot fuse at it · **longest** trip time of
+the resettable fuse at it. The resettable one protects the other only while
+I² · t_trip stays below the melting I²t. A converter in current limit or
+hiccup may never trip it; then the rail stays down as long as the short lasts.
 
-**LED resistor** — R = (Vsupply − Vf) / If; P = If²·R; choose If for
-the visual purpose (status LEDs 1–3 mA are plenty with modern LEDs).
+**Voltage at the far end** — V_far = V_out,min − I · (R_fuse,max +
+R_contacts + 2 · R_cable), against the lowest supply of the parts there. The
+resettable fuse is often the largest term.
 
-**Voltage divider** — ratio, source impedance vs. ADC input impedance
-(ADC sample cap ⇒ R_source ≤ datasheet limit or add a cap), quiescent
-current for battery boards.
+**Total loss** — sum of all losses in W, at full and at expected load, each
+regulator's from its efficiency curve: a fact for the owner. Input current idle,
+expected and maximum, converter losses included.
 
-**Pull-ups** — I²C: R_min = (Vdd − 0.4 V)/3 mA, R_max = t_r /
-(0.8473 · C_bus); choose inside the window; open-drain outputs likewise.
+**Synchronous bus** — both directions, worst case:
+set-up margin = T_period (or half) − t_out,max − t_track,data ± t_track,clock −
+t_setup; hold margin = t_out,min + track delays − t_hold. With the clock from
+the far end, clock and data delays add. A margin near 0 ns is a finding: other
+part, other clock mode, or a length limit written down.
 
-**Crystal load caps** — C1 = C2 = 2·(CL − Cstray), Cstray ≈ 3–5 pF per
-side; check drive level and series resistance vs. datasheet.
-
-**Fuse / polyfuse** — hold current ≥ 1.25 × max continuous, trip
-current < wire/connector/trace rating, at +60 °C derating from the
-datasheet table.
-
-**Battery charge current** — per cell datasheet (LiFePO4 typically
-0.5 C standard, 1 C max); charger IC programming resistor; thermal
-check of the charger at Vin max and Ichg.
-
-**Battery life** — per the power-budget table: average current → hours at
-usable capacity (80 % of nominal for LiFePO4 at 0.1 C and 20 °C;
-derate further for cold).
-
-**RC filters** — f_c = 1/(2πRC); state intent (anti-alias, debounce,
-EMI) and the resulting delay.
-
-**Impedance** — JLC impedance calculator for the stack at order time:
-USB 90 Ω diff, RF 50 Ω single; record width, gap, reference layer.
-
-**Antenna / matching** — only when designing a matching network:
-source and load impedances from datasheet, component values, and the
-note that it needs VNA tuning on real hardware.
-
-**Igniter / actuator current paths (safety-relevant boards only)** —
-switch SOA, shunt sizing, measurement resolution, wire resistance at
-max length, worst-case loop current — part of the FMEA.
-
-## Power budget
-
-A table per rail and per regulator (template in `doc-templates.md`),
-at `calc_ambient`; it feeds the regulator and cell-current entries.
-
-## Added in v0.2
-
-**Power-path resistance budget** — for every current-carrying path
-(cell → regulator, regulator → load, return): sum trace/pour resistance
-(R = ρ·L/(w·t), ρ_Cu = 1.72e-8 Ω·m, 1 oz ≈ 35 µm) plus vias and
-connectors; compare with the source's own resistance and the allowed
-drop at peak current. Target: PCB path ≤ 0.5 × source resistance for
-battery boards. Net class per segment follows from this, not from the
-narrowest pad. A 52 mm path at 0.3 mm/1 oz is ≈ 86 mΩ — 2–3 × an AA
-cell's resistance — and was missed by three audits once.
-
-**Cell current from rail current** — I_cell = I_rail · V_rail /
-(V_cell · η(I_rail, V_cell)); use the efficiency curve at the actual
-light-load point (PFM region), not the headline figure. Add quiescent
-currents of everything permanently on the rail and the divider/FB
-leakage. State the result at nominal and at cell-empty voltage.
+**Rail window** — V_out over reference min/max, both resistors at their
+tolerance and load regulation from no load to full load against the narrowest load on the rail; `check_rails.py --values`
+(pcb-audit) computes every corner and the ratio that fits.
 
 **Absolute-maximum table** — one row per IC pin that is not simply on
 its own rail: pin, limit (page), highest and lowest voltage in every
 supply state (each source alone, both, maximum input, start-up, reset of
 the neighbour chip), with resistor tolerance and pin current; margin.
-Where the project has a calculation script, it stops when a limit is
-passed, and is tried once with a value that breaks it.
-
-**Enable clamp on a wide input** — if the EN divider cannot meet the start
-threshold at the lowest supply and the pin maximum at the highest: a small
-Zener from EN to GND, V_Z,max at the divider current below the limit;
-then recompute start and stop thresholds with the Zener's leakage (2 µA
-moved a 4.2 V start threshold by 0.2 V).
-
-**Leakage against µA budgets** — Zener/TVS/ESD leakage at the working
-voltage (a 5.6 V Zener on 3.3 V leaks tens of µA warm), FB-pin leakage
-× divider impedance error, cap leakage for large ceramics/tantalums.
-
-**Precision front end** — PGA common-mode window for each state
-(sources on/off), with margin in mV; IDAC compliance at max R_load;
-resolution vs. noise table at the chosen data rate and gain; burn-out
-source behaviour with the actual RC filter at max gain.
-
-**Igniter / safety-relevant paths** — current-path analysis over the
-return ("every current must pass R_REF or ≥ x Ω into an IC pin");
-worst single fault and worst double fault in mA; stored energy
-∫i²dt of every capacitor that can discharge into the output vs. the
-minimum fire pulse; state "arbitrary firmware + one hardware fault".
-Results go into the FMEA and `docs/key-values.md`.
+A calculation script stops when a limit is passed, and is tried once with a value
+that breaks it.
